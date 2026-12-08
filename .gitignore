@@ -1,0 +1,34 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.key
+keys/
+
+# assistant / editor tooling
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.claude/
+.cursor/
+.cursorrules
+.windsurfrules
+.aider*
+.codex/
+.superset/
+.mcp.json
+.github/copilot-instructions.md
+
+# build output
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# post-quantum key material and keystore state (never commit)
+*.state.json
+*.state.json.lock
+*.state.json.tmp
+pq*.json

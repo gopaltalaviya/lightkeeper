@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { encodeAbiParameters, type Address } from 'viem';
+import { assess, checkSponsor, SPONSORED_TOPIC } from '../src/monitor.ts';
+import type { RpcClient } from '../src/attribute.ts';
+
+const REG: Address = '0x6971878d08a820dcd2ac83a879752788ade4f6c5';
+const SP: Address = '0x78e4f60a08118f57b63f063bac296cc38a4ada66';
+const x = (n: bigint) => `0x${n.toString(16)}`;
+const ETH = 10n ** 18n;
+const H = 3600;
+
+describe('runway assessment', () => {
+  const base = { locked: 10n * ETH, pending: 0n, lockedThen: 11n * ETH, seconds: H, warnHours: 24, criticalHours: 2, minTxs: 10 };
+
+  it('derives burn rate and runway from the vault, in hours', () => {
+    const r = assess(base); // burned 1 ETH per hour, 10 ETH left
+    expect(r.burnPerHour).toBe(ETH);
+    expect(r.runwayHours).toBe(10);
+    expect(r.status).toBe('warn');
+  });
+
+  it('is ok with plenty of runway, critical when nearly dry', () => {
+    expect(assess({ ...base, lockedThen: base.locked + ETH / 100n }).status).toBe('ok'); // 1000 h
+    expect(assess({ ...base, locked: ETH, lockedThen: 2n * ETH }).status).toBe('critical'); // 1 h
+  });
+
+  it('is critical on an empty vault or a pending withdrawal (sponsorship halts)', () => {
+    expect(assess({ ...base, locked: 0n, lockedThen: 0n }).status).toBe('critical');
+    const p = assess({ ...base, pending: 1n });
+    expect(p.status).toBe('critical');
+    expect(p.reasons.join(' ')).toMatch(/withdrawal/);
+  });
+
+  it('does not invent a burn rate when a deposit landed in the window', () => {
+    const r = assess({ ...base, lockedThen: 5n * ETH }); // balance went up
+    expect(r.runwayHours).toBeNull();
+    expect(r.reasons.join(' ')).toMatch(/deposit/);
+    expect(r.status).toBe('ok');
+  });
+
+  it('turns a Sponsored event count into a per-transaction runway', () => {
+    const r = assess({ ...base, lockedThen: base.locked + ETH / 100n, txCount: 100 }); // 1e14 wei per tx
+    expect(r.avgFee).toBe(ETH / 10_000n);
+    expect(r.runwayTxs).toBe(100_000n);
+    const low = assess({ ...base, locked: ETH / 10_000n * 5n, lockedThen: ETH / 10_000n * 6n, txCount: 1 });
+    expect(low.runwayTxs).toBe(5n);
+    expect(low.status).toBe('critical'); // fewer than minTxs sponsored txs left
+  });
+});
+
+describe('checkSponsor', () => {
+  it('reads the vault at both ends of the window and counts Sponsored events', async () => {
+    const rpc: RpcClient = {
+      async request({ method, params }) {
+        const p = params as unknown[];
+        if (method === 'eth_blockNumber') return x(1000n);
+        if (method === 'eth_getBlockByNumber') return { timestamp: x(p[0] === x(1000n) ? 10_000n + 3600n : 10_000n) };
+        if (method === 'eth_call') {
+          const data = (p[0] as { data: string }).data;
+          if (data.startsWith('0x59355736')) return x(p[1] === x(1000n) ? 10n * ETH : 11n * ETH); // lockedBalanceOf
+          return x(0n); // withdrawalOf
+        }
+        if (method === 'eth_getLogs') {
+          expect((p[0] as { topics: string[] }).topics[0]).toBe(SPONSORED_TOPIC);
+          return [{ data: encodeAbiParameters([{ type: 'bytes4' }, { type: 'uint8' }, { type: 'uint256' }], ['0x12345678', 0, 1n]) }, { data: '0x' }];
+        }
+        throw new Error(method);
+      },
+    };
+    const r = await checkSponsor(rpc, REG, SP, { windowBlocks: 600 });
+    expect(r).toMatchObject({ sponsor: SP, fromBlock: 400n, toBlock: 1000n, locked: 10n * ETH, txCount: 2, runwayHours: 10 });
+  });
+
+  it('queries logs in ranges the RPC accepts (at most 1,000 blocks each)', async () => {
+    const ranges: [bigint, bigint][] = [];
+    const rpc: RpcClient = {
+      async request({ method, params }) {
+        const p = params as { fromBlock: string; toBlock: string }[];
+        if (method === 'eth_blockNumber') return x(10_000n);
+        if (method === 'eth_getBlockByNumber') return { timestamp: x(BigInt(ranges.length)) };
+        if (method === 'eth_call') return x(ETH);
+        if (method === 'eth_getLogs') {
+          const r: [bigint, bigint] = [BigInt(p[0].fromBlock), BigInt(p[0].toBlock)];
+          ranges.push(r);
+          if (r[1] - r[0] + 1n > 1000n) throw new Error('block range too large');
+          return [{ data: '0x' }];
+        }
+        throw new Error(method);
+      },
+    };
+    const r = await checkSponsor(rpc, REG, SP, { windowBlocks: 2500 });
+    expect(ranges.map(([a, b]) => b - a + 1n).reduce((a, b) => a + b, 0n)).toBe(2500n);
+    expect(r.txCount).toBe(3);
+  });
+});

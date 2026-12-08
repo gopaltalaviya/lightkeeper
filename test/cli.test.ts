@@ -1,0 +1,252 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { encodeErrorResult, keccak256, toHex, type Address, type Hex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { main, type CliDeps } from '../src/cli.ts';
+import { guardErrorsAbi } from '../src/guard-abi.ts';
+import { decodeSponsoredTx, recoverSender } from '../src/tx.ts';
+import { decodePayerData } from '../src/voucher.ts';
+
+const KEY = keccak256(toHex('cli test sender'));
+const SENDER = privateKeyToAccount(KEY).address;
+const SPONSOR: Address = '0x78e4f60a08118f57b63f063bac296cc38a4ada66';
+const APP: Address = '0x00000000000000000000000000000000000000b2';
+const TRUE = `0x${'0'.repeat(63)}1`;
+const x = (n: bigint) => `0x${n.toString(16)}`;
+
+interface World {
+  chainId?: bigint;
+  willPay?: 'true' | { error: Hex };
+  bodyGas?: bigint;
+  willPayExec?: bigint;
+  sent: string[];
+  receipt?: Record<string, string>;
+  calls: string[];
+}
+
+function calldataGas(h: string): bigint {
+  let g = 0n;
+  for (let i = 2; i < h.length; i += 2) g += h.slice(i, i + 2) === '00' ? 4n : 16n;
+  return g;
+}
+
+function deps(w: World, env: Record<string, string> = {}): CliDeps & { out: string[]; err: string[] } {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    out,
+    err,
+    env,
+    print: (s) => out.push(s),
+    printErr: (s) => err.push(s),
+    sleep: async () => {},
+    request: async (method, params) => {
+      w.calls.push(method);
+      const p = params as Record<string, string>[];
+      switch (method) {
+        case 'eth_chainId':
+          return x(w.chainId ?? 688689n);
+        case 'eth_getBlockByNumber':
+          return { number: '0x64', timestamp: '0x1000', baseFeePerGas: x(1_000_000_000n), transactions: [] };
+        case 'eth_blockNumber':
+          return '0x64';
+        case 'eth_getCode':
+          return [SPONSOR, '0x6971878d08a820dcd2ac83a879752788ade4f6c5'].includes((p[0] as unknown as string).toLowerCase()) ? '0x6080' : '0x';
+        case 'eth_getBalance':
+          return x(10n ** 18n);
+        case 'eth_getTransactionCount':
+          return '0x3';
+        case 'eth_call': {
+          const to = p[0].to.toLowerCase();
+          if (to === SPONSOR) {
+            if (w.willPay && w.willPay !== 'true') throw Object.assign(new Error('execution reverted'), { data: w.willPay.error });
+            return TRUE;
+          }
+          return x(10n ** 21n); // registry: locked; withdrawalOf answers the same, so tests set it explicitly below
+        }
+        case 'eth_estimateGas': {
+          const to = p[0].to?.toLowerCase();
+          if (to === SPONSOR) return x(21_000n + calldataGas(p[0].data) + (w.willPayExec ?? 40_000n));
+          return x(w.bodyGas ?? 30_000n);
+        }
+        case 'eth_sendRawTransaction':
+          w.sent.push(p[0] as unknown as string);
+          return keccak256(p[0] as unknown as Hex);
+        case 'eth_getTransactionReceipt':
+          return w.receipt ?? null;
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+}
+
+const world = (o: Partial<World> = {}): World => ({ sent: [], calls: [], ...o });
+// registry withdrawalOf must be 0: route it by selector
+function withVault(d: ReturnType<typeof deps>): ReturnType<typeof deps> {
+  const inner = d.request!;
+  d.request = async (m, params) => {
+    const p = params as Record<string, string>[];
+    if (m === 'eth_call' && p[0].data?.startsWith('0x14bf9d2b')) return x(0n);
+    return inner(m, params);
+  };
+  return d;
+}
+
+let dir: string;
+beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'lk-cli-'))));
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('lk CLI', () => {
+  it('explain: decodes a sponsor rejection into plain language', async () => {
+    const d = deps(world());
+    const data = encodeErrorResult({ abi: guardErrorsAbi, errorName: 'GasCapExceeded', args: [500_000n, 150_000n] });
+    expect(await main(['explain', data], d)).toBe(0);
+    expect(d.out.join('\n')).toMatch(/GasCapExceeded\(500000, 150000\)/);
+    expect(d.out.join('\n')).toMatch(/above the cap/);
+  });
+
+  it('doctor: fails on the wrong chain, reports keys without printing them', async () => {
+    const bad = deps(world({ chainId: 1n }), { LK_SENDER_KEY: KEY, LK_VOUCHER_KEY: '0x1234' });
+    expect(await main(['doctor'], bad)).toBe(1);
+    const text = bad.out.join('\n');
+    expect(text).toMatch(/chain id 1/);
+    expect(text).toContain(SENDER);
+    expect(text).toMatch(/LK_VOUCHER_KEY.*malformed/);
+    expect(text).not.toContain(KEY.slice(2));
+    expect(await main(['doctor'], deps(world(), { LK_SENDER_KEY: KEY }))).toBe(0);
+  });
+
+  it('preflight: sizes gasLimit to body + envelope + willPay with a margin', async () => {
+    const d = withVault(deps(world()));
+    const code = await main(['preflight', '--sender', SENDER, '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR, '--json'], d);
+    const r = JSON.parse(d.out.join(''));
+    expect(code).toBe(0);
+    expect(r.ok).toBe(true);
+    expect(r.tx.gasLimit).toBe('84000'); // 70,000 required x 1.2
+  });
+
+  it('preflight: retries at the sponsor gas cap when the provisional limit is above it', async () => {
+    const w = world();
+    const d = withVault(deps(w));
+    const inner = d.request!;
+    d.request = async (m, params) => {
+      const p = params as Record<string, string>[];
+      // a sponsor whose cap is 150k: reject the provisional 300k limit, accept below the cap
+      if (m === 'eth_call' && p[0].to.toLowerCase() === SPONSOR) {
+        const gasWord = BigInt(`0x${p[0].data.slice(10 + 64 * 4, 10 + 64 * 5)}`);
+        if (gasWord > 150_000n) throw Object.assign(new Error('reverted'), { data: encodeErrorResult({ abi: guardErrorsAbi, errorName: 'GasCapExceeded', args: [gasWord, 150_000n] }) });
+      }
+      return inner(m, params);
+    };
+    expect(await main(['preflight', '--sender', SENDER, '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR, '--json'], d)).toBe(0);
+    expect(JSON.parse(d.out.join('')).tx.gasLimit).toBe('84000');
+  });
+
+  it('send: preflights, signs a 0x53 tx as the env-key sender, broadcasts and waits', async () => {
+    const w = world({ receipt: { status: '0x1', blockNumber: '0x65', gasUsed: '0x1', effectiveGasPrice: '0x1', transactionIndex: '0x0' } });
+    const d = withVault(deps(w, { LK_SENDER_KEY: KEY }));
+    expect(await main(['send', '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR], d)).toBe(0);
+    expect(w.sent).toHaveLength(1);
+    const tx = decodeSponsoredTx(w.sent[0] as Hex);
+    expect(tx.payer.toLowerCase()).toBe(SPONSOR);
+    expect(tx.chainId).toBe(688689n);
+    expect(tx.nonce).toBe(3n);
+    expect(await recoverSender(tx)).toBe(SENDER);
+    expect(d.out.join('\n')).toMatch(/success/);
+  });
+
+  it('send: refuses when preflight fails, unless --force', async () => {
+    const reject = { error: encodeErrorResult({ abi: guardErrorsAbi, errorName: 'NotAuthorized' }) };
+    const w = world({ willPay: reject });
+    const d = withVault(deps(w, { LK_SENDER_KEY: KEY }));
+    expect(await main(['send', '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR, '--gas', '100000'], d)).toBe(1);
+    expect(w.sent).toHaveLength(0);
+    expect(d.out.join('\n')).toMatch(/NotAuthorized/);
+    const w2 = world({ willPay: reject, receipt: { status: '0x1', blockNumber: '0x65', gasUsed: '0x1', effectiveGasPrice: '0x1', transactionIndex: '0x0' } });
+    const d2 = withVault(deps(w2, { LK_SENDER_KEY: KEY }));
+    await main(['send', '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR, '--gas', '100000', '--force'], d2);
+    expect(w2.sent).toHaveLength(1);
+  });
+
+  it('send: requires the sender key in the environment, never as a flag', async () => {
+    const d = withVault(deps(world()));
+    expect(await main(['send', '--to', APP, '--payer', SPONSOR], d)).toBe(1);
+    expect(d.err.join('\n')).toMatch(/LK_SENDER_KEY/);
+    expect(await main(['send', '--to', APP, '--payer', SPONSOR, '--key', KEY], d)).toBe(1);
+  });
+
+  it('keygen + voucher: post-quantum vouchers consume one-time keys durably', async () => {
+    const seedFile = join(dir, 'pq.key');
+    const state = join(dir, 'pq-state.json');
+    const d = deps(world());
+    expect(await main(['keygen', '--out', seedFile, '--height', '2'], d)).toBe(0);
+    expect(existsSync(seedFile)).toBe(true);
+    expect(d.out.join('\n')).toMatch(/setPqRoot\(0x[0-9a-f]{64}, 0x[0-9a-f]{64}, 2\)/);
+    expect(await main(['keygen', '--out', seedFile], deps(world()))).toBe(1); // never overwrite a key
+
+    const args = ['voucher', '--scheme', 'wots', '--seed-file', seedFile, '--height', '2', '--sponsor', SPONSOR,
+      '--sender', SENDER, '--to', APP, '--data', '0xabcd0001', '--gas', '400000', '--max-fee', '2gwei', '--json'];
+    const v1 = deps(world());
+    expect(await main(args, v1)).toBe(0);
+    const v2 = deps(world());
+    expect(await main(args, v2)).toBe(0);
+    const pd1 = decodePayerData(JSON.parse(v1.out.join('')).payerData);
+    const pd2 = decodePayerData(JSON.parse(v2.out.join('')).payerData);
+    expect([pd1.voucher.nonce, pd2.voucher.nonce]).toEqual([0n, 1n]);
+    expect(JSON.parse(readFileSync(`${seedFile}.state.json`, 'utf8')).used).toEqual([0, 1]);
+    // a missing state file is refused, never recreated at leaf 0
+    const lost = deps(world());
+    expect(await main([...args, '--state', state], lost)).toBe(1);
+    expect(lost.err.join('\n')).toMatch(/missing/);
+  });
+
+  it('send and voucher refuse to sign for an unexpected chain', async () => {
+    const w = world({ chainId: 1n });
+    const d = withVault(deps(w, { LK_SENDER_KEY: KEY }));
+    expect(await main(['send', '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR], d)).toBe(1);
+    expect(w.sent).toHaveLength(0);
+    expect(d.err.join('\n')).toMatch(/chain id 1.*688689/);
+    const v = deps(world({ chainId: 1n }), { LK_VOUCHER_KEY: KEY });
+    expect(await main(['voucher', '--scheme', 'ecdsa', '--sponsor', SPONSOR, '--sender', SENDER, '--to', APP, '--gas', '1', '--max-fee', '1'], v)).toBe(1);
+  });
+
+  it('rejects empty or malformed option values instead of falling back to defaults', async () => {
+    const d = withVault(deps(world(), { LK_SENDER_KEY: KEY }));
+    expect(await main(['preflight', '--to', APP, '--payer', SPONSOR, '--gas', ''], d)).toBe(1);
+    expect(await main(['send', '--to', APP, '--payer', SPONSOR, '--timeout', 'abc'], d)).toBe(1);
+    expect(await main(['voucher', '--scheme', 'ecdsa', '--sponsor', SPONSOR, '--sender', SENDER, '--to', APP, '--gas', '1', '--max-fee', '1', '--ttl', '-5'], d)).toBe(1);
+    expect(await main(['preflight', '--to', APP, '--payer', SPONSOR, '--value', `${2n ** 256n}`], d)).toBe(1);
+  });
+
+  it('voucher: ECDSA scheme signs with LK_VOUCHER_KEY and needs an explicit gas limit', async () => {
+    const vk = keccak256(toHex('cli voucher key'));
+    const base = ['voucher', '--scheme', 'ecdsa', '--sponsor', SPONSOR, '--sender', SENDER, '--to', APP, '--data', '0xabcd0001', '--max-fee', '2gwei', '--json'];
+    expect(await main(base, deps(world(), { LK_VOUCHER_KEY: vk }))).toBe(1); // no --gas
+    const d = deps(world(), { LK_VOUCHER_KEY: vk });
+    expect(await main([...base, '--gas', '300000', '--nonce', '9'], d)).toBe(0);
+    const out = JSON.parse(d.out.join(''));
+    expect(decodePayerData(out.payerData)).toMatchObject({ scheme: 1, voucher: { nonce: 9n } });
+    expect(out.signer).toBe(privateKeyToAccount(vk).address);
+  });
+
+  it('monitor: exit code 2 when a sponsor is critical', async () => {
+    const d = deps(world());
+    const inner = d.request!;
+    d.request = async (m, params) => {
+      const p = params as Record<string, string>[];
+      if (m === 'eth_call' && p[0].data?.startsWith('0x14bf9d2b')) return x(5n); // pending withdrawal
+      if (m === 'eth_getLogs') return [];
+      return inner(m, params);
+    };
+    expect(await main(['monitor', SPONSOR], d)).toBe(2);
+    expect(d.out.join('\n')).toMatch(/critical/i);
+  });
+
+  it('prints usage and fails on an unknown command', async () => {
+    const d = deps(world());
+    expect(await main(['nope'], d)).toBe(1);
+    expect(d.err.join('\n')).toMatch(/Usage/);
+  });
+});

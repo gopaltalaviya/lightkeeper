@@ -1,0 +1,14 @@
+{
+  "sponsor": "0x78e4F60a08118F57b63f063bAC296cC38a4adA66",
+  "app": "0x0000000000000000000000000000000000000000",
+  "call": "function store(uint256 x)",
+  "wrongCall": "function lightkeeperProbe()",
+  "overCapGas": "5000000",
+  "accounts": {
+    "A": "0x0000000000000000000000000000000000000000",
+    "B": "0x0000000000000000000000000000000000000000",
+    "C": "0x0000000000000000000000000000000000000000"
+  },
+  "sponsorReads": [],
+  "microPool": false
+}
