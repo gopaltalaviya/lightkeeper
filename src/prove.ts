@@ -6,16 +6,20 @@
  *   - the default is a dry run (preflight only, nothing is sent);
  *   - `execute` sends each case once and records it; a recorded case is never sent again (resume).
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { encodeAbiParameters, encodeFunctionData, parseAbi, toFunctionSelector, type Abi, type Address, type Hex } from 'viem';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, toFunctionSelector, type Abi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { reconcile, renderMarkdown } from './attribute.ts';
-import { broadcast, buildTx, sizedPreflight, waitReceipt, type TxSpec } from './flow.ts';
+import { broadcast, buildTx, sizedPreflight, waitReceipt, type Receipt, type TxSpec } from './flow.ts';
 import { rpcClient, type RawRequest } from './rpc.ts';
-import { signSponsoredTx } from './tx.ts';
+import { sponsorAbi } from './abi.ts';
+import { paymentContext } from './preflight.ts';
+import { signSponsoredTx, type SponsoredTxFields } from './tx.ts';
 
 export type Who = 'A' | 'B' | 'C';
 export type Outcome = 'success' | 'reverted' | 'rejected' | 'not mined';
+/** What a case expects: one outcome, or 'mined' for either success or reverted (self-paid probes). */
+export type Expect = Outcome | 'mined';
 
 export interface ProofConfig {
   /** The sponsor (payer) under test: the official TargetedSponsor, or a deployed GuardedSponsor. */
@@ -34,6 +38,8 @@ export interface ProofConfig {
   sponsorReads?: string[];
   /** Set when the sponsor has room for exactly one more call: runs the concurrency bonus case. */
   microPool?: boolean;
+  /** payer_data C sends while claiming A's authorisation (e.g. a voucher issued to A). Default: abi.encode(A). */
+  spoofPayerData?: Hex;
 }
 
 export interface CaseDef {
@@ -41,7 +47,9 @@ export interface CaseDef {
   boundary: 'control' | 'A: identity and call isolation' | 'B: fee attribution and quota' | 'C: concurrency (bonus)';
   title: string;
   who: Who;
-  expect: Outcome;
+  expect: Expect;
+  /** A self-paid EIP-1559 call straight to the sponsor's willPay, built from `spec` as the call it would authorise. */
+  direct?: boolean;
   spec: (cfg: ProofConfig, registry: Address) => Omit<TxSpec, 'payer'>;
   /** Cases in the same group are broadcast back-to-back without waiting (same block if possible). */
   group?: string;
@@ -59,7 +67,7 @@ export function cases(cfg: ProofConfig): CaseDef[] {
     { id: 'a-valid', boundary: 'control', title: 'A sends a valid sponsored call', who: 'A', expect: 'success', spec: (c) => ({ to: c.app, data: callData(c, 2n) }) },
     {
       id: 'c-spoofs-a', boundary: 'A: identity and call isolation', title: "C names A in payerData (spoofing A's authorisation)", who: 'C', expect: 'rejected',
-      spec: (c) => ({ to: c.app, data: callData(c, 1n), payerData: encodeAbiParameters([{ type: 'address' }], [c.accounts.A]), gas: 200_000n }),
+      spec: (c) => ({ to: c.app, data: callData(c, 1n), payerData: c.spoofPayerData ?? encodeAbiParameters([{ type: 'address' }], [c.accounts.A]), gas: 200_000n }),
     },
     { id: 'c-unauthorised', boundary: 'A: identity and call isolation', title: 'C (zero quota) sends a plain sponsored call', who: 'C', expect: 'rejected', spec: (c) => ({ to: c.app, data: callData(c, 1n), gas: 200_000n }) },
     { id: 'a-wrong-target', boundary: 'A: identity and call isolation', title: 'A calls a different contract', who: 'A', expect: 'rejected', spec: (c, reg) => ({ to: c.wrongTarget ?? reg, data: callData(c, 1n), gas: 200_000n }) },
@@ -69,7 +77,11 @@ export function cases(cfg: ProofConfig): CaseDef[] {
     },
     { id: 'a-nonzero-value', boundary: 'A: identity and call isolation', title: 'A attaches 1 wei of value', who: 'A', expect: 'rejected', spec: (c) => ({ to: c.app, data: callData(c, 1n), value: 1n, gas: 200_000n }) },
     { id: 'a-gas-over-cap', boundary: 'A: identity and call isolation', title: 'A asks for a gasLimit far above the cap', who: 'A', expect: 'rejected', spec: (c) => ({ to: c.app, data: callData(c, 1n), gas: BigInt(c.overCapGas ?? '5000000') }) },
-    { id: 'a-app-revert', boundary: 'B: fee attribution and quota', title: 'A calls the app with 0 (the app reverts): payer still charged, quota consumed', who: 'A', expect: 'reverted', spec: (c) => ({ to: c.app, data: callData(c, 0n), gas: 200_000n }) },
+    { id: 'a-app-revert', boundary: 'B: fee attribution and quota', title: 'A calls the app with 0 (the app reverts): the payer is still charged (quota change in the quota column)', who: 'A', expect: 'reverted', spec: (c) => ({ to: c.app, data: callData(c, 0n), gas: 200_000n }) },
+    {
+      id: 'a-direct-willpay', boundary: 'B: fee attribution and quota', title: "A calls willPay directly in an ordinary self-paid tx: A pays its own gas (any quota effect in the quota column)", who: 'A', expect: 'mined', direct: true,
+      spec: (c) => ({ to: c.app, data: callData(c, 1n), gas: 200_000n }),
+    },
     { id: 'interleaved-a', boundary: 'B: fee attribution and quota', title: 'A and B interleaved: A', who: 'A', expect: 'success', group: 'interleaved', spec: (c) => ({ to: c.app, data: callData(c, 3n) }) },
     { id: 'interleaved-b', boundary: 'B: fee attribution and quota', title: 'A and B interleaved: B', who: 'B', expect: 'success', group: 'interleaved', spec: (c) => ({ to: c.app, data: callData(c, 4n) }) },
   ];
@@ -86,17 +98,31 @@ export interface CaseResult {
   id: string;
   who: Who;
   sender: Address;
-  expect: Outcome;
+  expect: Expect;
+  /** True for an ordinary (type 2) tx the sender paid for. */
+  selfPaid?: boolean;
   preflightOk: boolean;
   preflight: { id: string; status: string; detail: string }[];
   gasLimit: string;
   executed: boolean;
+  /** The exact signed bytes, saved before broadcast (public data once sent; contains no key). */
+  raw?: Hex;
   hash?: Hex;
   outcome?: Outcome;
   nodeError?: string;
   block?: string;
+  /** Position in the block, from the receipt. */
+  txIndex?: string;
   gasUsed?: string;
   pass?: boolean;
+  /** Why the case was not sent: its preflight prediction contradicts the expectation. */
+  blocked?: string;
+  /** The tx nonce (to tell a genuine rejection on resume from a nonce consumed elsewhere). */
+  nonce?: string;
+  /** The sponsor's decoded rejection in preflight, when it rejected. */
+  willPayError?: string;
+  /** Sponsor reads (quota getters) for the sender at blocks N-1 and N around the mined tx. */
+  quota?: Record<string, { before: string; after: string }>;
 }
 
 export interface Snapshot {
@@ -108,6 +134,8 @@ export interface Snapshot {
 export interface ProofState {
   chainId: string;
   sponsor: Address;
+  /** What the recorded results were produced for; a different config never reuses them. */
+  binding?: { accounts: Record<Who, Address>; app: Address; call: string };
   initial?: Snapshot;
   final?: Snapshot;
   results: CaseResult[];
@@ -161,23 +189,171 @@ export function loadState(path: string): ProofState | undefined {
   return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as ProofState) : undefined;
 }
 
-const save = (path: string, s: ProofState) => writeFileSync(path, JSON.stringify(s, null, 2) + '\n');
+/** Atomic write: a crash mid-save never leaves a truncated state file. */
+function save(path: string, s: ProofState) {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
+  renameSync(tmp, path);
+}
+
+function upsert(state: ProofState, res: CaseResult) {
+  const i = state.results.findIndex((r) => r.id === res.id);
+  if (i < 0) state.results.push(res);
+  else state.results[i] = res;
+}
+
+/** A case was signed and possibly sent, but its outcome is not final yet. */
+const isPending = (r: CaseResult) => r.executed && !!r.raw && (r.outcome === undefined || r.outcome === 'not mined');
+
+/**
+ * Settles a sent case by its hash. When no receipt exists yet, the saved signed bytes are re-broadcast:
+ * the same nonce and the same hash, so this can never create a second transaction.
+ */
+/**
+ * Resume step 1: if a pending case has no receipt, re-send its saved bytes (same nonce, same hash). A
+ * rejection now is genuine only if the nonce is still free; if another tx used it, the case proves nothing.
+ * Returns true when the case is settled by this step.
+ */
+async function resend(deps: ProveDeps, res: CaseResult): Promise<boolean> {
+  if (await deps.req('eth_getTransactionReceipt', [res.hash])) return false;
+  const b = await broadcast(deps.req, res.raw!);
+  if (b.accepted !== false) return false;
+  const latest = BigInt((await deps.req('eth_getTransactionCount', [res.sender, 'latest'])) as string);
+  const consumed = res.nonce === undefined || latest > BigInt(res.nonce);
+  Object.assign(res, {
+    outcome: 'rejected',
+    nodeError: consumed ? `on resume: nonce already used by another tx (${b.error})` : `${b.error} (seen on resume; nonce still free)`,
+  });
+  return true;
+}
+
+async function settleReceipt(deps: ProveDeps, res: CaseResult, rebroadcast = false, cfg?: ProofConfig): Promise<void> {
+  if (rebroadcast && (await resend(deps, res))) return;
+  let rc = (await deps.req('eth_getTransactionReceipt', [res.hash])) as Receipt | null;
+  if (!rc) rc = await waitReceipt(deps.req, res.hash!, deps.sleep);
+  res.outcome = !rc ? 'not mined' : rc.status === '0x1' ? 'success' : 'reverted';
+  if (rc) {
+    Object.assign(res, { block: BigInt(rc.blockNumber).toString(), gasUsed: BigInt(rc.gasUsed).toString() });
+    if (rc.transactionIndex !== undefined) res.txIndex = BigInt(rc.transactionIndex).toString();
+    if (cfg) res.quota = await quotaAround(deps.req, cfg, res.sender, BigInt(rc.blockNumber));
+  }
+}
+
+/** Sets pass/fail for executed cases, including the race rule (at most one approval). */
+function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, ids: Set<string>) {
+  const defs = new Map(cases(cfg).map((c) => [c.id, c]));
+  for (const r of state.results) {
+    if (!r.executed || r.outcome === undefined || !ids.has(r.id)) continue;
+    const want = defs.get(r.id)?.expect ?? r.expect;
+    r.pass = want === 'mined' ? r.outcome === 'success' || r.outcome === 'reverted' : r.outcome === want;
+    // a rejection first seen on resume (e.g. "nonce too low") proves nothing about the policy
+    if (r.nodeError?.startsWith('on resume')) r.pass = false;
+  }
+  const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && r.outcome !== undefined);
+  if (race.length && race.some((r) => ids.has(r.id))) {
+    const ok = race.filter((r) => r.outcome === 'success').length <= 1;
+    for (const r of race) if (!r.nodeError?.startsWith('on resume')) r.pass = ok;
+  }
+  for (const r of state.results) {
+    if (ids.has(r.id) && r.executed && r.outcome !== undefined) {
+      log(`${r.id}: ${r.outcome}${r.nodeError ? ` (${r.nodeError})` : ''} -> ${r.pass ? 'as expected' : `EXPECTED ${r.expect}`}`);
+    }
+  }
+}
+
+/**
+ * Does the preflight report predict the expected outcome? A case that cannot demonstrate its boundary is
+ * not sent (quotas are fixed). Returns the reason when it does not.
+ */
+export function predictionMismatch(c: CaseDef, checks: { id: string; status: string }[]): string | undefined {
+  if (c.direct || c.group === 'race') return undefined; // self-paid probe; race outcome is relational
+  const st = (id: string) => checks.find((x) => x.id === id)?.status;
+  const failing = checks.filter((x) => x.status === 'fail').map((x) => x.id);
+  const others = failing.filter((id) => id !== 'willPay' && id !== 'body' && id !== 'gas');
+  if (c.expect === 'success' && failing.length) return `expects success but preflight fails: ${failing.join(', ')}`;
+  if (c.expect === 'rejected') {
+    if (st('willPay') !== 'fail') return 'expects a sponsor rejection but preflight predicts willPay approves';
+    if (others.length) return `expects a policy rejection, but it would also fail for: ${others.join(', ')} (not a policy proof)`;
+  }
+  if (c.expect === 'reverted') {
+    if (st('willPay') === 'fail') return 'expects an app revert but the sponsor would reject first';
+    if (st('body') !== 'fail') return 'expects an app revert but the body simulates without revert';
+    if (others.length) return `expects an app revert, but it would also fail for: ${others.join(', ')}`;
+  }
+  return undefined;
+}
+
+async function quotaAround(req: RawRequest, cfg: ProofConfig, sender: Address, block: bigint) {
+  if (!cfg.sponsorReads?.length) return undefined;
+  const out: Record<string, { before: string; after: string }> = {};
+  for (const sig of cfg.sponsorReads) {
+    const abi = parseAbi([sig]) as Abi;
+    const fn = (abi[0] as { name: string }).name;
+    const data = encodeFunctionData({ abi, functionName: fn, args: [sender] });
+    const at = async (b: bigint) => {
+      try {
+        return BigInt((await req('eth_call', [{ to: cfg.sponsor, data }, `0x${b.toString(16)}`])) as string).toString();
+      } catch (e) {
+        return `error: ${(e as Error).message}`;
+      }
+    };
+    out[fn] = { before: await at(block - 1n), after: await at(block) };
+  }
+  return out;
+}
+
+/** Each group runs as a whole: selecting one member selects all. */
+function expandGroups(all: CaseDef[], only?: string[]): CaseDef[] {
+  if (!only) return all;
+  const known = new Set(all.map((c) => c.id));
+  const unknown = only.filter((id) => !known.has(id));
+  if (unknown.length) throw new Error(`unknown case id(s): ${unknown.join(', ')}; known: ${[...known].join(', ')}`);
+  const groups = new Set(all.filter((c) => only.includes(c.id) && c.group).map((c) => c.group));
+  return all.filter((c) => only.includes(c.id) || (c.group && groups.has(c.group)));
+}
 
 /**
  * Runs the cases. In dry-run mode only preflight runs. In execute mode each not-yet-executed case is
  * signed and sent once; cases already recorded as executed in `statePath` are skipped.
  */
-export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execute: boolean; statePath: string; only?: string[] }): Promise<ProofState> {
-  const all = cases(cfg).filter((c) => !opts.only || opts.only.includes(c.id));
+export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execute: boolean; statePath: string; only?: string[]; force?: boolean }): Promise<ProofState> {
+  const all = expandGroups(cases(cfg), opts.only);
   const prev = loadState(opts.statePath);
   const chainId = BigInt((await deps.req('eth_chainId', [])) as string).toString();
   if (prev && (prev.chainId !== chainId || prev.sponsor.toLowerCase() !== cfg.sponsor.toLowerCase())) {
     throw new Error(`${opts.statePath} records a different chain or sponsor; move it away to start a new proof`);
   }
+  const binding = { accounts: cfg.accounts, app: cfg.app, call: cfg.call };
+  const norm = (b: typeof binding) => JSON.stringify({ a: (['A', 'B', 'C'] as Who[]).map((w) => b.accounts[w].toLowerCase()), app: b.app.toLowerCase(), call: b.call });
+  const legacyMismatch = !prev?.binding && prev?.results.some((r) => r.sender.toLowerCase() !== cfg.accounts[r.who].toLowerCase());
+  if ((prev?.binding && norm(prev.binding) !== norm(binding)) || legacyMismatch) {
+    throw new Error(`${opts.statePath} was recorded for different accounts, app or call; move it away to start a new proof`);
+  }
   const state: ProofState = prev ?? { chainId, sponsor: cfg.sponsor, results: [] };
+  state.binding = binding;
+  const wanted = new Set(all.map((c) => c.id));
+
+  // Resume: settle every signed-but-unsettled case (any account, even outside --only), so no new case
+  // is ever built on top of a nonce that is still in flight. Never rebuilt.
+  if (opts.execute) {
+    const pending = state.results.filter(isPending);
+    // re-send everything first (a resumed race or interleave stays back-to-back), then wait
+    const open = [];
+    for (const r of pending) {
+      deps.log(`resume ${r.id}: settling ${r.hash}`);
+      if (!(await resend(deps, r))) open.push(r);
+      save(opts.statePath, state);
+    }
+    for (const r of open) {
+      await settleReceipt(deps, r, false, cfg);
+      save(opts.statePath, state);
+    }
+    if (pending.length) judge(state, cfg, deps.log, new Set(pending.map((r) => r.id)));
+  }
+
   const done = new Set(state.results.filter((r) => r.executed).map((r) => r.id));
   const todo = all.filter((c) => !done.has(c.id));
-  for (const id of done) if (all.some((c) => c.id === id)) deps.log(`skip ${id}: already executed (${state.results.find((r) => r.id === id)!.hash ?? 'rejected'})`);
+  for (const id of done) if (wanted.has(id)) deps.log(`skip ${id}: already executed (${state.results.find((r) => r.id === id)!.hash ?? 'rejected'})`);
 
   const signers = opts.execute ? accountsFor(cfg, deps.keys, new Set(todo.map((c) => c.who))) : undefined;
   if (opts.execute && !state.initial && todo.length) {
@@ -193,60 +369,130 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     else batches.push([c]);
   }
 
+  // Accounts with a tx still in flight are not used again in this run.
+  const stuck = new Set<Who>(state.results.filter((r) => r.executed && r.outcome === 'not mined').map((r) => r.who));
+
   for (const batch of batches) {
+    const halted = batch.find((c) => stuck.has(c.who));
+    if (halted) {
+      deps.log(`skip ${batch.map((c) => c.id).join(', ')}: account ${halted.who} has a tx that is not mined yet; re-run later`);
+      continue;
+    }
+    if (opts.execute) {
+      const busy = [];
+      for (const who of new Set(batch.map((c) => c.who))) {
+        const a = cfg.accounts[who];
+        const [latest, pending] = (await Promise.all([deps.req('eth_getTransactionCount', [a, 'latest']), deps.req('eth_getTransactionCount', [a, 'pending'])])) as string[];
+        if (BigInt(latest) !== BigInt(pending)) busy.push(who);
+      }
+      if (busy.length) {
+        deps.log(`skip ${batch.map((c) => c.id).join(', ')}: account ${busy.join(', ')} has pending txs (latest nonce != pending nonce); re-run once they are mined`);
+        continue;
+      }
+    }
     const prepared = [];
     const nonces = new Map<Who, bigint>();
     for (const c of batch) {
       const sender = cfg.accounts[c.who];
       const spec = { ...c.spec(cfg, deps.registry), payer: cfg.sponsor };
       if (nonces.has(c.who)) spec.nonce = nonces.get(c.who)! + 1n;
-      const { tx, r } = await sizedPreflight(deps.req, deps.registry, await buildTx(deps.req, sender, spec), sender, spec.gas !== undefined);
+      const built = await buildTx(deps.req, sender, spec);
+      if (c.direct) {
+        nonces.set(c.who, built.nonce);
+        const res: CaseResult = {
+          id: c.id, who: c.who, sender, expect: c.expect, selfPaid: true, preflightOk: true,
+          preflight: [{ id: 'direct', status: 'info', detail: 'ordinary self-paid call to willPay: no sponsor preflight applies' }], gasLimit: built.gasLimit.toString(), executed: false,
+        };
+        deps.log(`${c.id}: self-paid direct willPay call (no sponsor preflight)`);
+        prepared.push({ c, tx: built, res });
+        continue;
+      }
+      const { tx, r } = await sizedPreflight(deps.req, deps.registry, built, sender, spec.gas !== undefined);
       nonces.set(c.who, tx.nonce);
       const res: CaseResult = {
         id: c.id, who: c.who, sender, expect: c.expect, preflightOk: r.ok,
         preflight: r.checks.map(({ id, status, detail }) => ({ id, status, detail })), gasLimit: tx.gasLimit.toString(), executed: false,
       };
       deps.log(`${c.id}: preflight ${r.ok ? 'PASS' : 'FAIL'}${r.ok ? '' : ` (${r.checks.filter((x) => x.status === 'fail').map((x) => x.detail).join('; ')})`}`);
+      res.willPayError = r.willPayError?.name ?? (r.checks.find((x) => x.id === 'willPay')?.status === 'fail' ? 'undecoded revert' : undefined);
+      const why = predictionMismatch(c, r.checks);
+      if (why) {
+        res.blocked = why;
+        deps.log(`${c.id}: ${opts.execute && !opts.force ? 'blocked' : 'warning'}: ${why}${opts.execute && !opts.force ? ' (not sent; --force to send anyway)' : ''}`);
+      }
       prepared.push({ c, tx, res });
     }
-    if (opts.execute) {
-      const sent = [];
+    if (opts.execute && !opts.force && prepared.some((p) => p.res.blocked)) {
+      // a group is all-or-nothing: never send half of an interleave or a race
       for (const p of prepared) {
-        const raw = await signSponsoredTx(p.tx, signers![p.c.who]);
-        sent.push({ ...p, b: await broadcast(deps.req, raw) });
+        if (!p.res.blocked) p.res.blocked = 'another case in its group is blocked';
+        upsert(state, p.res);
       }
-      for (const s of sent) {
-        s.res.executed = true;
-        s.res.hash = s.b.hash;
-        if (!s.b.accepted) {
-          s.res.outcome = 'rejected';
-          s.res.nodeError = s.b.error;
-        } else {
-          const rc = await waitReceipt(deps.req, s.b.hash, deps.sleep);
-          s.res.outcome = !rc ? 'not mined' : rc.status === '0x1' ? 'success' : 'reverted';
-          if (rc) Object.assign(s.res, { block: BigInt(rc.blockNumber).toString(), gasUsed: BigInt(rc.gasUsed).toString() });
-        }
-        s.res.pass = s.res.outcome === s.c.expect;
-        deps.log(`${s.c.id}: ${s.res.outcome}${s.res.nodeError ? ` (${s.res.nodeError})` : ''} -> ${s.res.pass ? 'as expected' : `EXPECTED ${s.c.expect}`}`);
-      }
-      if (batch[0].group === 'race') {
-        // the bonus asserts at most one approval, whichever of the two wins
-        const wins = sent.filter((s) => s.res.outcome === 'success').length;
-        for (const s of sent) s.res.pass = wins <= 1;
-      }
+      save(opts.statePath, state);
+      continue;
     }
-    for (const p of prepared) {
-      state.results = state.results.filter((r) => r.id !== p.res.id || r.executed);
-      if (!state.results.some((r) => r.id === p.res.id)) state.results.push(p.res);
+    if (opts.execute) {
+      // 1. Sign everything and persist the exact signed bytes BEFORE any broadcast. After a crash,
+      //    the next run settles these by hash (re-sending the same bytes, same nonce) and never rebuilds them.
+      for (const p of prepared) {
+        const raw = p.c.direct ? await signDirectWillPay(p.tx, signers![p.c.who], cfg.sponsor) : await signSponsoredTx(p.tx, signers![p.c.who]);
+        Object.assign(p.res, { executed: true, raw, hash: keccak256(raw), blocked: undefined, nonce: p.tx.nonce.toString() });
+        upsert(state, p.res);
+      }
+      save(opts.statePath, state);
+      // 2. Broadcast back-to-back (a group lands in the same block when possible), then settle each.
+      const sends = [];
+      for (const p of prepared) sends.push(await broadcast(deps.req, p.res.raw!));
+      for (const [i, p] of prepared.entries()) {
+        const b = sends[i];
+        if (b.accepted === false) Object.assign(p.res, { outcome: 'rejected', nodeError: b.error });
+        else await settleReceipt(deps, p.res, false, cfg);
+        if (p.res.outcome === 'not mined') stuck.add(p.c.who);
+        save(opts.statePath, state);
+      }
+    } else {
+      for (const p of prepared) upsert(state, p.res);
     }
+    judge(state, cfg, deps.log, new Set(batch.map((c) => c.id)));
     save(opts.statePath, state);
   }
 
   if (opts.execute) {
+    // A "rejected" case may still have been mined (a node error after it took the tx, or a node that does
+    // not serve pooled txs by hash). Trust the receipt over the error.
+    const fixed = new Set<string>();
+    for (const r of state.results.filter((x) => x.executed && x.outcome === 'rejected' && x.hash)) {
+      const rc = (await deps.req('eth_getTransactionReceipt', [r.hash])) as Receipt | null;
+      if (!rc) continue;
+      r.nodeError = `${r.nodeError ?? ''} (but a receipt exists: the tx was mined)`.trim();
+      r.outcome = rc.status === '0x1' ? 'success' : 'reverted';
+      Object.assign(r, { block: BigInt(rc.blockNumber).toString(), gasUsed: BigInt(rc.gasUsed).toString() });
+      if (rc.transactionIndex !== undefined) r.txIndex = BigInt(rc.transactionIndex).toString();
+      fixed.add(r.id);
+    }
+    if (fixed.size) judge(state, cfg, deps.log, fixed);
     state.final = await snapshot(deps.req, cfg, deps.registry);
     save(opts.statePath, state);
   }
   return state;
+}
+
+/**
+ * An ordinary EIP-1559 tx from the sender to the sponsor's willPay, carrying the PaymentContext of the
+ * sponsored call `tx` describes. The sender pays its own gas; nothing is sponsored.
+ */
+async function signDirectWillPay(tx: SponsoredTxFields, account: PrivateKeyAccount, sponsor: Address): Promise<Hex> {
+  return account.signTransaction({
+    type: 'eip1559',
+    chainId: Number(tx.chainId),
+    nonce: Number(tx.nonce),
+    to: sponsor,
+    value: 0n,
+    data: encodeFunctionData({ abi: sponsorAbi, functionName: 'willPay', args: [paymentContext(tx, account.address)] }),
+    gas: tx.gasLimit,
+    maxFeePerGas: tx.maxFeePerGas,
+    maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
+  });
 }
 
 // ---------------------------------------------------------------- SUBMISSION_PROOF.md
@@ -270,15 +516,43 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
   };
   snap('Initial snapshot', state.initial);
 
-  out.push('## Boundary cases', '', '| Case | Boundary | Account | Expected | Outcome | Tx | Evidence |', '|---|---|---|---|---|---|---|');
+  out.push(
+    '## Boundary cases',
+    '',
+    'Expected protocol behaviour is marked as such: an app-level revert is still charged to the payer, and a rejected sponsored request is not admitted (no receipt, no fee). Only a ❌ row is a discrepancy.',
+    '',
+    '| Case | Boundary | Account | Expected | Outcome | Tx | Evidence | Quota (N-1 → N) |',
+    '|---|---|---|---|---|---|---|---|',
+  );
   const defs = new Map(cases(cfg).map((c) => [c.id, c]));
+  const cell = (s: string) => s.replace(/\|/g, '/').replace(/\n/g, ' ');
   for (const r of state.results) {
     const d = defs.get(r.id);
-    const why = r.nodeError ?? r.preflight.find((p) => p.status === 'fail')?.detail ?? (r.gasUsed ? `gas used ${r.gasUsed}, block ${r.block}` : '');
-    const verdict = !r.executed ? 'not run (dry run)' : `${r.outcome} ${r.pass ? '✅' : '❌'}`;
-    out.push(`| ${d?.title ?? r.id} | ${d?.boundary ?? ''} | ${r.who} | ${r.expect} | ${verdict} | ${r.outcome === 'rejected' ? 'not admitted' : link(r.hash)} | ${why.replace(/\|/g, '/')} |`);
+    const mined = r.outcome === 'success' || r.outcome === 'reverted';
+    const why = mined
+      ? `gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}`
+      : (r.nodeError ?? r.blocked ?? r.preflight.find((p) => p.status === 'fail')?.detail ?? '');
+    const verdict = r.blocked && !r.executed
+      ? 'blocked (not sent)'
+      : !r.executed
+        ? 'not run (dry run)'
+        : r.outcome === undefined || r.outcome === 'not mined'
+          ? `pending${r.outcome ? ' (not mined yet)' : ''}`
+          : `${r.outcome} ${r.pass ? '✅' : '❌'}`;
+    const quota = r.quota ? Object.entries(r.quota).map(([k, v]) => `${k}: ${v.before} → ${v.after}`).join('; ') : '—';
+    const tx = r.outcome === 'rejected' ? 'not admitted' : r.executed ? link(r.hash) : '—';
+    out.push(`| ${d?.title ?? r.id} | ${d?.boundary ?? ''} | ${r.who} | ${r.expect} | ${verdict} | ${tx} | ${cell(why)} | ${cell(quota)} |`);
   }
   out.push('');
+
+  const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed);
+  if (race.length) {
+    out.push('### In-block execution order (concurrency bonus)', '');
+    const order = [...race].sort((a, b) => Number(a.block ?? Infinity) - Number(b.block ?? Infinity) || Number(a.txIndex ?? Infinity) - Number(b.txIndex ?? Infinity));
+    for (const r of order) out.push(`- ${r.id} (${r.who}): ${r.block ? `block ${r.block}, index ${r.txIndex ?? '?'}` : 'not included'} → ${r.outcome}`);
+    const wins = race.filter((r) => r.outcome === 'success').length;
+    out.push('', `Approved: ${wins} of ${race.length} (at most one may be approved: ${wins <= 1 ? 'holds ✅' : 'violated ❌'}).`, '');
+  }
 
   const mined = state.results.filter((r) => r.executed && r.hash && (r.outcome === 'success' || r.outcome === 'reverted')).map((r) => r.hash!) as Hex[];
   if (mined.length) {
@@ -288,7 +562,12 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
       '',
     );
     const labels = Object.fromEntries(state.results.filter((r) => r.hash).map((r) => [r.hash!.toLowerCase(), r.id]));
-    out.push(renderMarkdown(await reconcile(rpcClient(req), registry, mined), labels), '');
+    try {
+      out.push(renderMarkdown(await reconcile(rpcClient(req), registry, mined), labels), '');
+    } catch (e) {
+      // keep the rest of the proof; say exactly why this part is missing
+      out.push(`Fee attribution could not be computed: ${(e as Error).message}. Re-run \`lk attribute ${mined.join(' ')}\` once the RPC can serve these blocks.`, '');
+    }
   }
   snap('Final snapshot', state.final);
   return out.join('\n');

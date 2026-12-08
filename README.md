@@ -96,6 +96,31 @@ All three paths also enforce `setRule(target, selector, …)`.
 npm run lk -- voucher --scheme ecdsa --sponsor <guard> --sender <addr> --to <app> --data <calldata> --gas 200000 --max-fee 2gwei
 ```
 
+### Deploy and configure
+
+```sh
+export LK_DEPLOYER_KEY=0x...   # in your shell only; never in a file
+npm run deploy -- --app 0xYourApp --call "function store(uint256 x)" \
+  --allow 0xA...,0xB... --max-gas 200000 --max-fee 1000000000 --fund 1000000000000000000
+```
+
+The script makes six steps, and each one is a separate transaction:
+
+1. deploy;
+2. `setRule`;
+3. `setAllowlisted` for each sender;
+4. `setRegistryMaxGasPrice`;
+5. `fund`;
+6. optionally, `setVoucherSigner`.
+
+It records every hash in `deployment.json`.
+
+- **To resume:** re-run with `--guard <address>`. Steps already on-chain are skipped.
+- **Order matters:** a new vault's `max_gasprice` (P) is 0, and the node admits a sponsored transaction only when `max_fee_per_gas <= P`. So P is set before anything can be sponsored, and preflight checks it (`vault-gasprice`).
+- **Chain check:** the script refuses to run unless the RPC's chain id is `LK_CHAIN_ID` (default 688689).
+
+`npm test` also runs the whole flow on a local anvil chain, from deploy and configure through `lk doctor`, `lk monitor` and `lk preflight` to a dry-run boundary proof. This covers everything except the 0x53 broadcast itself, which anvil cannot execute.
+
 ### Quantum-safe mode (WOTS+)
 
 ```sh
@@ -162,8 +187,20 @@ The script runs these cases:
   - A asks for gas over the cap.
 - **Fee attribution:**
   - an app-level revert, which is still charged;
+  - a self-paid direct call to `willPay`: an ordinary transaction, so A pays its own gas and no quota is used;
   - interleaved A and B calls.
-- **Concurrency (bonus), with `"microPool": true`:** two racing requests, where at most one may be approved.
+- **Concurrency (bonus), with `"microPool": true`:** two racing requests, where at most one may be approved. The proof reconstructs their in-block execution order from the receipts.
+
+Safety rules, because quotas are fixed:
+
+- **Blocked before sending:** a case is not sent if its preflight already contradicts the expected outcome. For example:
+  - a "rejected" case the sponsor would approve;
+  - a "rejected" case that would fail for an unrelated reason, such as no balance.
+
+  `--force` overrides this.
+- **Saved before sending:** every transaction is signed and saved before it is broadcast. After a crash, a re-run settles it by its hash, re-sending the same bytes and never building a new transaction.
+- **A stuck account is paused:** an account with an unmined transaction is skipped until that transaction settles.
+- **Groups stay whole:** a race or an interleave is never split by `--only`.
 
 Each case is sent **once**. Its result is recorded in `proof-state.json`, so a re-run never spends quota twice. The output is `SUBMISSION_PROOF.md`. It contains:
 

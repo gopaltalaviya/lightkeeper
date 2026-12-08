@@ -62,7 +62,9 @@ const hex = (n: bigint) => `0x${n.toString(16)}`;
 
 export async function lockedAt(rpc: RpcClient, registry: Address, payer: Address, block: bigint): Promise<bigint> {
   const data = encodeFunctionData({ abi: registryAbi, functionName: 'lockedBalanceOf', args: [payer] });
-  return big(await rpc.request({ method: 'eth_call', params: [{ to: registry, data }, hex(block)] }));
+  const r = await rpc.request({ method: 'eth_call', params: [{ to: registry, data }, hex(block)] });
+  // "0x": no code at the registry address at that block (e.g. a window older than the deployment)
+  return r === '0x' ? 0n : big(r);
 }
 
 type Json = Record<string, string | undefined>;

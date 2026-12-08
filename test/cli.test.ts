@@ -249,4 +249,41 @@ describe('lk CLI', () => {
     expect(await main(['nope'], d)).toBe(1);
     expect(d.err.join('\n')).toMatch(/Usage/);
   });
+
+  it('send under fault injection: failing any single RPC request never yields two different signed txs or a false success', async () => {
+    const receipt = { status: '0x1', blockNumber: '0x65', gasUsed: '0x1', effectiveGasPrice: '0x1', transactionIndex: '0x0' };
+    const run = async (failAt: number, coded: boolean) => {
+      const w = world({ receipt });
+      const d = withVault(deps(w, { LK_SENDER_KEY: KEY }));
+      const inner = d.request!;
+      let n = 0;
+      d.request = async (m, p) => {
+        if (n++ === failAt) throw coded ? Object.assign(new Error('injected node error'), { code: -32000 }) : new Error('injected transport failure');
+        // a receipt exists only for a tx the node actually received
+        if (m === 'eth_getTransactionReceipt' && w.sent.length === 0) return null;
+        if (m === 'eth_getTransactionByHash') return w.sent.length ? { hash: '0x' } : null;
+        return inner(m, p);
+      };
+      let code: number;
+      try {
+        code = await main(['send', '--to', APP, '--data', '0xabcd0001', '--payer', SPONSOR, '--timeout', '3'], d);
+      } catch (e) {
+        throw new Error(`main threw at failAt=${failAt}: ${(e as Error).message}`);
+      }
+      return { code, sent: w.sent, out: d.out.join('\n'), total: n };
+    };
+    const clean = await run(-1, false);
+    expect(clean.code).toBe(0);
+    for (const coded of [false, true]) {
+      for (let k = 0; k < clean.total; k++) {
+        const r = await run(k, coded);
+        expect(new Set(r.sent).size, `failAt=${k} coded=${coded}`).toBeLessThanOrEqual(1);
+        if (r.code === 0) {
+          expect(r.sent, `false success at failAt=${k} coded=${coded}`).toHaveLength(1);
+          expect(r.out).toMatch(/success/);
+        }
+      }
+    }
+  });
 });
+

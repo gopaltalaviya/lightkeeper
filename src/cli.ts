@@ -261,7 +261,9 @@ async function cmdSend(c: Ctx): Promise<number> {
     c.deps.print(`(tx ${sent.hash} was not admitted; a rejected sponsored tx gets no receipt)`);
     return 5;
   }
-  c.deps.print(`sent ${sent.hash}`);
+  if (sent.accepted === 'unknown') {
+    c.deps.print(`the send errored (${sent.error}) and the node could not be asked; waiting for ${sent.hash} anyway. Do NOT re-run send: check with lk attribute ${sent.hash}`);
+  } else c.deps.print(`sent ${sent.hash}`);
   const rc = await waitReceipt(c.req, sent.hash, c.deps.sleep, Number(c.o.timeout ?? '90'));
   if (!rc) {
     c.deps.print(`not mined after ${c.o.timeout ?? '90'} s; check later with: lk attribute ${sent.hash}`);
@@ -443,7 +445,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     }
   } catch (e) {
     deps.printErr(`error: ${(e as Error).message}`);
-    if (e instanceof UsageError || (e as { code?: string }).code?.startsWith('ERR_PARSE_ARGS')) deps.printErr(USAGE);
+    if (e instanceof UsageError || String((e as { code?: unknown }).code ?? '').startsWith('ERR_PARSE_ARGS')) deps.printErr(USAGE);
     return 1;
   }
 }

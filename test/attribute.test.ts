@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Address, Hex } from 'viem';
-import { reconcile, renderMarkdown, type RpcClient } from '../src/attribute.ts';
+import { lockedAt, reconcile, renderMarkdown, type RpcClient } from '../src/attribute.ts';
 
 const REG: Address = '0x6971878d08a820dcd2ac83a879752788ade4f6c5';
 const SP: Address = '0x78e4f60a08118f57b63f063bac296cc38a4ada66';
@@ -128,3 +128,11 @@ describe('fee attribution', () => {
     expect(r.senders.find((s) => s.sender === A)!.verdict).toBe('sender paid gas (sponsorship not applied)');
   });
 });
+
+describe('lockedAt', () => {
+  it('reads an empty eth_call result (registry not deployed yet at that block) as 0 locked', async () => {
+    const rpc: RpcClient = { request: async () => '0x' };
+    expect(await lockedAt(rpc, '0x6971878d08a820dcd2ac83a879752788ade4f6c5', '0x0000000000000000000000000000000000000001', 0n)).toBe(0n);
+  });
+});
+

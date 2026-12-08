@@ -111,3 +111,68 @@ describe('0x53 codec: properties', () => {
     await expect(recoverPayer({ ...tx, payerData: `0x${r}${'ff'.repeat(32)}00` }, tx.payer)).rejects.toThrow(/high s/);
   });
 });
+
+describe('0x53 codec: property test on random and extreme transactions', () => {
+  let st = 0x1234567890abcdefn;
+  const rnd = (bits: number): bigint => {
+    let out = 0n;
+    for (let i = 0; i < Math.ceil(bits / 64); i++) {
+      st ^= st >> 12n;
+      st ^= (st << 25n) & 0xffffffffffffffffn;
+      st ^= st >> 27n;
+      out = (out << 64n) | ((st * 0x2545f4914f6cdd1dn) & 0xffffffffffffffffn);
+    }
+    return out & ((1n << BigInt(bits)) - 1n);
+  };
+  const bytes = (n: number) => `0x${Array.from({ length: n }, () => Number(rnd(8)).toString(16).padStart(2, '0')).join('')}` as `0x${string}`;
+  const addr = () => `0x${rnd(160).toString(16).padStart(40, '0')}` as `0x${string}`;
+  const val = (i: number, bits: number) => [0n, 1n, (1n << BigInt(bits)) - 1n][i % 3] ?? rnd(bits);
+
+  it('sign -> decode -> re-encode is byte-identical and recovers the signer, for 60 transactions', async () => {
+    const acct = privateKeyToAccount(keccak256('0x01'));
+    for (let i = 0; i < 60; i++) {
+      const edge = i < 30;
+      const v = (bits: number) => (edge ? val(i + bits, bits) : rnd(bits));
+      const nAccess = i % 4;
+      const prio = v(64);
+      const fee = v(64);
+      const tx: SponsoredTxFields = {
+        chainId: edge ? val(i, 64) || 1n : 688689n,
+        nonce: v(64),
+        maxPriorityFeePerGas: prio, // the spec makes chain_id, nonce, both fees and gas_limit uint64
+        maxFeePerGas: fee > prio ? fee : prio, // and requires max_fee >= max_priority_fee
+        gasLimit: v(64),
+        to: i % 6 === 0 ? null : addr(),
+        value: v(256),
+        data: bytes([0, 1, 55, 56, 1024][i % 5]),
+        accessList: Array.from({ length: nAccess }, () => ({ address: addr(), storageKeys: Array.from({ length: i % 3 }, () => bytes(32)) })),
+        payer: addr() === '0x0000000000000000000000000000000000000000' ? addr() : addr(),
+        payerData: bytes([0, 1, 65, 300][i % 4]),
+      };
+      const raw = await signSponsoredTx(tx, acct);
+      const back = decodeSponsoredTx(raw);
+      expect(encodeSponsoredTx(back), `case ${i}`).toBe(raw);
+      expect(back).toMatchObject({ ...tx, payer: back.payer });
+      expect(back.payer.toLowerCase()).toBe(tx.payer.toLowerCase());
+      expect(await recoverSender(back), `case ${i}`).toBe(acct.address);
+    }
+  });
+
+  it('rejects every truncation of a valid transaction instead of decoding garbage', async () => {
+    const raw = await signSponsoredTx(
+      { chainId: 688689n, nonce: 1n, maxPriorityFeePerGas: 0n, maxFeePerGas: 2n, gasLimit: 90000n, to: addr(), value: 0n, data: bytes(36), accessList: [], payer: addr(), payerData: '0x' },
+      privateKeyToAccount(keccak256('0x02')),
+    );
+    for (let cut = 4; cut < raw.length; cut += 2) {
+      expect(() => decodeSponsoredTx(raw.slice(0, cut) as `0x${string}`), `cut at ${cut}`).toThrow();
+    }
+  });
+});
+
+describe('0x53 codec: uint64 fields (spec: chain_id, nonce, fees, gas_limit)', () => {
+  it('refuses to encode a fee above uint64 instead of silently wrapping', async () => {
+    const tx = { chainId: 1n, nonce: 0n, maxPriorityFeePerGas: 0n, maxFeePerGas: 1n << 64n, gasLimit: 1n, to: null, value: 0n, data: '0x' as const, accessList: [], payer: '0x0000000000000000000000000000000000000001' as const, payerData: '0x' as const };
+    await expect(signSponsoredTx(tx, privateKeyToAccount(keccak256('0x03')))).rejects.toThrow(/uint64/);
+  });
+});
+

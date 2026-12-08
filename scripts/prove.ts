@@ -1,5 +1,7 @@
 /**
- * npm run prove [-- --execute] [--config proof.config.json] [--only id,id] [--state proof-state.json] [--out SUBMISSION_PROOF.md]
+ * npm run prove [-- --execute] [--force] [--config proof.config.json] [--only id,id] [--state proof-state.json] [--out SUBMISSION_PROOF.md]
+ *
+ * Exit codes: 0 all as expected, 1 error, 2 a case did not behave as expected, 3 cases blocked or pending.
  *
  * Dry run by default: preflights every boundary case and sends nothing. With --execute, sends each case
  * that is not yet recorded in the state file, exactly once. Keys come only from LK_KEY_A/B/C.
@@ -17,6 +19,7 @@ const { values: o } = parseArgs({
     state: { type: 'string', default: 'proof-state.json' },
     out: { type: 'string', default: 'SUBMISSION_PROOF.md' },
     only: { type: 'string' },
+    force: { type: 'boolean', default: false },
   },
   strict: true,
 });
@@ -49,15 +52,20 @@ try {
   const state = await runProof(
     cfg,
     { req, registry, keys, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), log: (s) => console.log(s) },
-    { execute: o.execute!, statePath: o.state!, only: o.only?.split(',').map((s) => s.trim()) },
+    { execute: o.execute!, statePath: o.state!, only: o.only?.split(',').map((s) => s.trim()), force: o.force! },
   );
   writeFileSync(o.out!, (await renderProof(cfg, state, req, registry, explorer)) + '\n');
   console.log(`wrote ${o.out} (state in ${o.state})`);
-  const failed = state.results.filter((r) => r.executed && !r.pass);
+  const failed = state.results.filter((r) => r.executed && r.outcome !== undefined && r.outcome !== 'not mined' && !r.pass);
+  const pending = state.results.filter((r) => r.executed && (r.outcome === undefined || r.outcome === 'not mined'));
+  const blocked = state.results.filter((r) => !r.executed && r.blocked);
+  if (pending.length) console.log(`pending (re-run later to settle; never re-sent as a new tx): ${pending.map((r) => r.id).join(', ')}`);
+  if (blocked.length) console.log(`blocked, not sent (preflight contradicts the expectation): ${blocked.map((r) => `${r.id} (${r.blocked})`).join('; ')}`);
   if (failed.length) {
     console.log(`not as expected: ${failed.map((r) => r.id).join(', ')}`);
     process.exit(2);
   }
+  if (o.execute && (blocked.length || pending.length)) process.exit(3);
 } catch (e) {
   console.error((e as Error).message);
   process.exit(1);

@@ -24,7 +24,7 @@ const calldataCost = (h: Hex) => {
   return g;
 };
 
-type Mock = { nonce: number; balance: bigint; locked: bigint; pending: bigint; willPay: Hex | Error; estimate: bigint | Error; willPayExec: bigint };
+type Mock = { nonce: number; balance: bigint; locked: bigint; pending: bigint; maxGasPrice?: bigint; willPay: Hex | Error; estimate: bigint | Error; willPayExec: bigint };
 const seen: { estimateTo: (Address | undefined)[] } = { estimateTo: [] };
 
 function client(over: Partial<Mock> = {}): PreflightClient {
@@ -36,6 +36,10 @@ function client(over: Partial<Mock> = {}): PreflightClient {
     getTransactionCount: async () => s.nonce,
     getBlock: async () => ({ baseFeePerGas: 1_000_000_000n }),
     call: async ({ to, data }) => {
+      if (to === REGISTRY && data.startsWith('0xf96f3820')) {
+        if (s.maxGasPrice === undefined) throw new Error('execution reverted');
+        return { data: word(s.maxGasPrice) };
+      }
       if (to === REGISTRY) return { data: word(data.startsWith('0x59355736') ? s.locked : s.pending) };
       if (s.willPay instanceof Error) throw s.willPay;
       return { data: s.willPay };
@@ -121,6 +125,15 @@ describe('preflight', () => {
     expect(status(await run(client({ nonce: 9 })), 'nonce')).toBe('fail');
   });
 
+  it("fails when max_fee_per_gas exceeds the vault's max_gasprice (P), and passes at or below it", async () => {
+    // the tx under test uses maxFeePerGas = 2 gwei
+    const over = await run(client({ maxGasPrice: 1_000_000_000n }));
+    expect(status(over, 'vault-gasprice')).toBe('fail');
+    expect(over.ok).toBe(false);
+    expect(status(await run(client({ maxGasPrice: 2_000_000_000n })), 'vault-gasprice')).toBe('pass');
+    expect(status(await run(client()), 'vault-gasprice')).toBe('warn'); // registry without the getter
+  });
+
   it('warns about priority fees paid by the sponsor', async () => {
     expect(status(await run(client(), tx({ maxPriorityFeePerGas: 5n })), 'tip')).toBe('warn');
   });
@@ -152,4 +165,15 @@ describe('preflight', () => {
   it('says plainly which funding conditions it cannot verify', async () => {
     expect((await run(client())).checks.find((c) => c.id === 'vault')?.detail).toMatch(/water level.*not verified/);
   });
+
+  it('a transport failure during the willPay or body simulation aborts preflight instead of reporting a policy result', async () => {
+    const down = () => new Error('fetch failed: HTTP 429 after 4 retries');
+    const c1 = client();
+    c1.call = async () => {
+      throw down();
+    };
+    await expect(run(c1)).rejects.toThrow(/429/);
+    await expect(run(client({ estimate: down() }))).rejects.toThrow(/429/);
+  });
 });
+

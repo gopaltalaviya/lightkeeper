@@ -14,6 +14,7 @@ export const sponsorAbi = parseAbi([
 export const registryAbi = parseAbi([
   'function lockedBalanceOf(address payer) view returns (uint256)',
   'function withdrawalOf(address payer) view returns (uint256)',
+  'function maxGasPriceOf(address payer) view returns (uint256)',
   'function lock() payable',
   'function lockFor(address payer) payable',
   'function paused() view returns (bool)',

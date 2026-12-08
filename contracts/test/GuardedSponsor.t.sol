@@ -5,6 +5,7 @@ import {TestBase} from "./utils/Vm.sol";
 import {WotsSigner} from "./utils/WotsSigner.sol";
 import {GuardedSponsor} from "../src/GuardedSponsor.sol";
 import {Call, PaymentContext, ISponsorRegistry} from "../src/interfaces/ISponsor.sol";
+import {MockRegistry} from "./mocks/LocalDev.sol";
 
 contract Counter {
     uint256 public n;
@@ -667,4 +668,42 @@ contract GuardedSponsorTest is TestBase {
         vm.expectRevert(GuardedSponsor.ZeroAddress.selector);
         new GuardedSponsor(ISponsorRegistry(address(0)), owner, l);
     }
+
+    // ------------------------------------------------------------ vault max_gasprice (P)
+    // A new vault has P = 0, and admission requires max_fee_per_gas <= P: until the guard sets P,
+    // the node rejects every transaction it would sponsor. Only the vault owner (the guard) can set it.
+    function guardOnMockRegistry() internal returns (MockRegistry reg) {
+        reg = new MockRegistry();
+        (,,,,,, uint128 pool) = sponsor.limits();
+        (uint64 mf, uint64 mp, uint32 ps, uint32 mc, uint128 mw, uint32 cd,) = sponsor.limits();
+        sponsor = new GuardedSponsor(ISponsorRegistry(address(reg)), owner, GuardedSponsor.Limits(mf, mp, ps, mc, mw, cd, pool));
+        (bytes32 ar, bytes32 as_) = (admin.root(), admin.pubSeed());
+        vm.prank(owner);
+        sponsor.setAdminRoot(ar, as_, 2);
+    }
+
+    function test_ownerSetsVaultMaxGasPrice() public {
+        MockRegistry reg = guardOnMockRegistry();
+        assertEq(reg.maxGasPriceOf(address(sponsor)), 0, "a new vault starts at P = 0");
+        vm.prank(owner);
+        sponsor.setRegistryMaxGasPrice(20 gwei);
+        assertEq(reg.maxGasPriceOf(address(sponsor)), 20 gwei, "P set on the guard's own vault");
+    }
+
+    function test_onlyAdminSetsVaultMaxGasPrice() public {
+        guardOnMockRegistry();
+        vm.prank(A);
+        vm.expectRevert(GuardedSponsor.OnlyAdmin.selector);
+        sponsor.setRegistryMaxGasPrice(1);
+    }
+
+    function test_pqAdminSetsVaultMaxGasPrice() public {
+        MockRegistry reg = guardOnMockRegistry();
+        bytes memory op = abi.encodeCall(GuardedSponsor.setRegistryMaxGasPrice, (7 gwei));
+        uint64 dl = soon();
+        GuardedSponsor.WotsSig memory s = adminSig(op, 0, dl);
+        sponsor.adminExec(op, dl, s);
+        assertEq(reg.maxGasPriceOf(address(sponsor)), 7 gwei, "PQ admin can set P");
+    }
 }
+

@@ -36,4 +36,7 @@ interface ISponsorRegistry {
     function withdrawalOf(address payer) external view returns (uint256);
     function withdraw(uint256 amount) external;
     function claim() external;
+    /// @notice The caller's vault max_gasprice (P). Admission requires max_fee_per_gas <= P; a new vault has P = 0.
+    function setMaxGasPrice(uint256 maxGasPrice) external;
+    function maxGasPriceOf(address payer) external view returns (uint256);
 }

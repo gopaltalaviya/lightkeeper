@@ -122,6 +122,7 @@ contract GuardedSponsor is ISponsor, IERC165 {
     event VoucherRevoked(address indexed sender, uint256 nonce);
     event LeafBurned(bytes32 indexed root, uint256 leaf);
     event Swept(address to, uint256 amount);
+    event VaultMaxGasPriceSet(uint256 maxGasPrice);
 
     // ------------------------------------------------------------------ errors
     error NotSender();
@@ -426,7 +427,7 @@ contract GuardedSponsor is ISponsor, IERC165 {
             || sel == this.renounceToPostQuantum.selector || sel == this.requestWithdraw.selector
             || sel == this.claimWithdraw.selector || sel == this.setBlocked.selector
             || sel == this.revokeAllSessions.selector || sel == this.revokeVoucher.selector
-            || sel == this.burnLeaf.selector || sel == this.sweep.selector;
+            || sel == this.burnLeaf.selector || sel == this.sweep.selector || sel == this.setRegistryMaxGasPrice.selector;
     }
 
     function _checkLimits(Limits memory l) private pure {
@@ -520,6 +521,14 @@ contract GuardedSponsor is ISponsor, IERC165 {
     }
 
     // ---------------------------------------------------------------- vault
+    /// @notice Sets this sponsor's vault max_gasprice (P) in the SponsorRegistry. A new vault has P = 0,
+    /// and the node only admits a sponsored tx with max_fee_per_gas <= P, so this must be set before
+    /// anything can be sponsored. Keep it at or below limits.maxFeePerGas: a higher P is never usable.
+    function setRegistryMaxGasPrice(uint256 maxGasPrice) external onlyAdmin {
+        registry.setMaxGasPrice(maxGasPrice);
+        emit VaultMaxGasPriceSet(maxGasPrice);
+    }
+
     function fund() external payable {
         registry.lock{value: msg.value}();
     }

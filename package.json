@@ -14,7 +14,8 @@
     "fixtures": "tsx scripts/gen-fixtures.ts",
     "typecheck": "tsc --noEmit",
     "lk": "tsx src/cli.ts",
-    "prove": "tsx scripts/prove.ts"
+    "prove": "tsx scripts/prove.ts",
+    "deploy": "tsx scripts/deploy-guard.ts"
   },
   "dependencies": {
     "viem": "2.58.4"

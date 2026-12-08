@@ -75,8 +75,8 @@ export async function sizedPreflight(
 export interface BroadcastResult {
   /** keccak256 of the raw envelope: known before sending. */
   hash: Hex;
-  /** True when the node accepted the tx (or already has it). */
-  accepted: boolean;
+  /** True when the node accepted the tx (or already has it); 'unknown' when the send and the lookup both failed. */
+  accepted: boolean | 'unknown';
   /** The node's rejection, e.g. an admission error for an unauthorised sponsored tx. */
   error?: string;
 }
@@ -91,9 +91,24 @@ export async function broadcast(req: RawRequest, raw: Hex): Promise<BroadcastRes
     await req('eth_sendRawTransaction', [raw]);
     return { hash, accepted: true };
   } catch (e) {
-    const known = await req('eth_getTransactionByHash', [hash]).catch(() => null);
+    const error = (e as Error).message;
+    let known: unknown;
+    try {
+      known = await req('eth_getTransactionByHash', [hash]);
+    } catch {
+      // cannot tell whether the node has it: never report a rejection that may be false
+      return { hash, accepted: 'unknown', error };
+    }
     if (known) return { hash, accepted: true };
-    return { hash, accepted: false, error: (e as Error).message };
+    // "already known": an earlier attempt (e.g. before a timeout) reached the node
+    if (/already known|known transaction|already imported/i.test(error)) return { hash, accepted: true };
+    // a rate limit answered as a JSON-RPC error says nothing about the tx
+    const code = (e as { code?: unknown }).code;
+    if (code === -32005 || code === 429 || /rate.?limit|limit exceeded|too many requests/i.test(error)) return { hash, accepted: 'unknown', error };
+    // Only a JSON-RPC error (the node answered, with a code) is a rejection. A transport failure
+    // (timeout, 429, 5xx after retries) says nothing about whether the node has the tx.
+    if ((e as { code?: unknown }).code === undefined) return { hash, accepted: 'unknown', error };
+    return { hash, accepted: false, error };
   }
 }
 
@@ -102,6 +117,7 @@ export interface Receipt {
   blockNumber: string;
   gasUsed: string;
   effectiveGasPrice?: string;
+  transactionIndex?: string;
 }
 
 export async function waitReceipt(req: RawRequest, hash: Hex, sleep: (ms: number) => Promise<void>, timeoutSeconds = 90): Promise<Receipt | null> {

@@ -18,7 +18,7 @@ describe('broadcast', () => {
 
   it('reports a real rejection with the node message and the would-be hash', async () => {
     const r = await broadcast(async (m) => {
-      if (m === 'eth_sendRawTransaction') throw new Error('errcode 80004 INVALID_ACCOUNT_ADDRESS');
+      if (m === 'eth_sendRawTransaction') throw Object.assign(new Error('errcode 80004 INVALID_ACCOUNT_ADDRESS'), { code: -32000 });
       return null;
     }, RAW);
     expect(r.accepted).toBe(false);
@@ -26,3 +26,41 @@ describe('broadcast', () => {
     expect(r.hash).toBe(keccak256(RAW));
   });
 });
+
+describe('broadcast when the lookup itself fails', () => {
+  it('reports "unknown" rather than rejected, so callers keep waiting for a receipt', async () => {
+    const r = await broadcast(async (m) => {
+      throw new Error(m === 'eth_sendRawTransaction' ? 'connection reset' : 'rpc unavailable');
+    }, RAW);
+    expect(r).toMatchObject({ accepted: 'unknown', hash: keccak256(RAW) });
+  });
+});
+
+describe('broadcast: only a node (JSON-RPC) error is a rejection', () => {
+  it('a transport failure (no JSON-RPC code) is "unknown" even if the lookup finds nothing', async () => {
+    const r = await broadcast(async (m) => {
+      if (m === 'eth_sendRawTransaction') throw new Error('fetch failed after 4 retries (HTTP 429)');
+      return null;
+    }, RAW);
+    expect(r.accepted).toBe('unknown');
+  });
+});
+
+describe('broadcast: coded errors that do not mean "rejected"', () => {
+  it('"already known" means the node has it', async () => {
+    const r = await broadcast(async (m) => {
+      if (m === 'eth_sendRawTransaction') throw Object.assign(new Error('already known'), { code: -32000 });
+      return null;
+    }, RAW);
+    expect(r.accepted).toBe(true);
+  });
+
+  it('a coded rate limit is "unknown", not a rejection', async () => {
+    const r = await broadcast(async (m) => {
+      if (m === 'eth_sendRawTransaction') throw Object.assign(new Error('request limit exceeded'), { code: -32005 });
+      return null;
+    }, RAW);
+    expect(r.accepted).toBe('unknown');
+  });
+});
+

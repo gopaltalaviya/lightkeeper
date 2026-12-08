@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPublicClient, createWalletClient, encodeFunctionData, http, parseAbi, type Abi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { main, type CliDeps } from '../src/cli.ts';
+import { voucherDigest } from '../src/voucher.ts';
 
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
 const enabled = process.env.LK_ANVIL !== '0' && existsSync(ANVIL) && existsSync('contracts/out/GuardedSponsor.sol/GuardedSponsor.json');
@@ -83,6 +84,7 @@ describe.skipIf(!enabled)('lk on a real EVM (anvil)', () => {
     await send('setAllowlisted', [privateKeyToAccount(SENDER_KEY).address, true]);
     await send('setVoucherSigner', [privateKeyToAccount(VOUCHER_KEY).address]);
     await send('lockFor', [sponsor], 10n ** 18n);
+    await send('setRegistryMaxGasPrice', [10_000_000_000n]); // a new vault has P = 0: nothing is admitted until it is set
   }, 60_000);
 
   afterAll(() => {
@@ -149,4 +151,40 @@ describe.skipIf(!enabled)('lk on a real EVM (anvil)', () => {
     expect(code, JSON.stringify(r.checks)).toBe(0);
     expect(BigInt(r.requiredGas)).toBeLessThan(400_000n);
   });
+
+  it('TS voucherDigest equals the deployed contract on 40 random and extreme inputs', async () => {
+    const pub = createPublicClient({ transport: http(RPC) });
+    const guard = artifact('GuardedSponsor.sol', 'GuardedSponsor');
+    let state = 0x9e3779b97f4a7c15n;
+    const rnd = (bits: number): bigint => {
+      // xorshift64*, deterministic so failures reproduce
+      let out = 0n;
+      for (let i = 0; i < Math.ceil(bits / 64); i++) {
+        state ^= state >> 12n;
+        state ^= (state << 25n) & 0xffffffffffffffffn;
+        state ^= state >> 27n;
+        out = (out << 64n) | ((state * 0x2545f4914f6cdd1dn) & 0xffffffffffffffffn);
+      }
+      return out & ((1n << BigInt(bits)) - 1n);
+    };
+    const pick = (i: number, bits: number) => (i % 4 === 0 ? 0n : i % 4 === 1 ? (1n << BigInt(bits)) - 1n : rnd(bits)); // zero, max, random
+    const addr = () => `0x${rnd(160).toString(16).padStart(40, '0')}` as Address;
+    for (let i = 0; i < 40; i++) {
+      const extreme = i < 20;
+      const v = (bits: number) => (extreme ? pick(i + bits, bits) : rnd(bits));
+      const dataLen = [0, 1, 4, 31, 32, 33, 200][i % 7];
+      const data = `0x${Array.from({ length: dataLen }, () => Number(rnd(8)).toString(16).padStart(2, '0')).join('')}` as Hex;
+      const tx = {
+        chainId: BigInt(CHAIN_ID), nonce: v(64), maxPriorityFeePerGas: v(256), maxFeePerGas: v(256), gasLimit: v(64),
+        to: i % 5 === 0 ? null : addr(), value: v(256), data, accessList: [], payer: sponsor, payerData: '0x' as Hex,
+      };
+      const sender = addr();
+      const voucher = { kind: Number(rnd(1)) as 0 | 1, expiry: v(64), nonce: v(256), sessionUntil: v(64), sessionCalls: Number(v(32)), sessionWei: v(128) };
+      const ts = voucherDigest({ chainId: BigInt(CHAIN_ID), verifyingContract: sponsor }, tx, sender, voucher);
+      const ctx = { chainId: tx.chainId, sender, nonce: tx.nonce, gasLimit: tx.gasLimit, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas, calls: [{ to: tx.to ?? '0x0000000000000000000000000000000000000000', value: tx.value, data }], payerData: '0x' as Hex };
+      const sol = await pub.readContract({ address: sponsor, abi: guard.abi, functionName: 'voucherDigest', args: [ctx, ctx.calls[0], voucher] });
+      expect(ts, `case ${i}: ${JSON.stringify({ tx, sender, voucher }, (_, x) => (typeof x === 'bigint' ? x.toString() : x))}`).toBe(sol);
+    }
+  });
 });
+

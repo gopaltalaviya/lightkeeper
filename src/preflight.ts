@@ -96,6 +96,21 @@ function revertData(e: unknown): Hex | undefined {
   return undefined;
 }
 
+/**
+ * True when the node answered (a revert, or any JSON-RPC error with a code). False for a transport
+ * failure (timeout, 429, connection reset), which says nothing about what the chain would do.
+ */
+export function nodeAnswered(e: unknown): boolean {
+  let cur = e as { code?: unknown; data?: unknown; message?: unknown; cause?: unknown } | undefined;
+  for (let depth = 0; cur && depth < 16; depth++) {
+    if (typeof cur.code === 'number') return true;
+    if (typeof cur.data === 'string' && cur.data.startsWith('0x')) return true;
+    if (typeof cur.message === 'string' && /revert|invalid opcode|out of gas|insufficient funds/i.test(cur.message)) return true;
+    cur = cur.cause as typeof cur;
+  }
+  return false;
+}
+
 /** Decodes the revert as a custom error of one of `abis`, if it is one. */
 export function decodeRevert(e: unknown, abis: Abi[]): { name: string; args: readonly unknown[] } | undefined {
   const data = revertData(e);
@@ -161,7 +176,7 @@ export async function preflight(
   if (bal < tx.value) add('value', 'fail', `sender balance ${bal} cannot cover value ${tx.value} (value is never sponsored)`);
 
   // 3. payer vault funding
-  const vaultCall = async (fn: 'lockedBalanceOf' | 'withdrawalOf') => {
+  const vaultCall = async (fn: 'lockedBalanceOf' | 'withdrawalOf' | 'maxGasPriceOf') => {
     const r = await client.call({
       account: sender,
       to: opts.registry,
@@ -176,8 +191,14 @@ export async function preflight(
     add(
       'vault',
       'pass',
-      `locked ${locked} wei, no pending withdrawal (water level W = M*G*P and max_gasprice are not exposed by the registry ABI, so they are not verified here)`,
+      `locked ${locked} wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)`,
     );
+  // admission requires max_fee_per_gas <= P, the vault's max_gasprice
+  const maxGasPrice = await vaultCall('maxGasPriceOf').catch(() => undefined);
+  if (maxGasPrice === undefined) add('vault-gasprice', 'warn', "could not read the vault's max_gasprice (maxGasPriceOf); not verified");
+  else if (tx.maxFeePerGas > maxGasPrice)
+    add('vault-gasprice', 'fail', `max_fee_per_gas ${tx.maxFeePerGas} is above the vault's max_gasprice ${maxGasPrice}; the node rejects it`);
+  else add('vault-gasprice', 'pass', `max_fee_per_gas ${tx.maxFeePerGas} <= vault max_gasprice ${maxGasPrice}`);
 
   // 4. payer authorisation
   const code = await client.getCode({ address: tx.payer });
@@ -199,6 +220,7 @@ export async function preflight(
       yes = r.data === `0x${'0'.repeat(63)}1`;
       add('willPay', yes ? 'pass' : 'fail', yes ? 'sponsor would pay' : `sponsor returned ${r.data ?? '0x'} (must be exactly true)`);
     } catch (e) {
+      if (!nodeAnswered(e)) throw e; // a transport failure is not a policy verdict
       add('willPay', 'fail', `sponsor rejects: ${revertText(e, abis)}`);
       willPayError = decodeRevert(e, abis);
     }
@@ -223,6 +245,7 @@ export async function preflight(
     estimatedBodyGas = await client.estimateGas({ account: sender, ...(tx.to ? { to: tx.to } : {}), data: tx.data, value: tx.value });
     add('body', 'pass', `${what} simulates without revert`);
   } catch (e) {
+    if (!nodeAnswered(e)) throw e;
     add('body', 'fail', `${what} would revert (${revertText(e, abis)}); if included, the sponsor is still charged`);
   }
 

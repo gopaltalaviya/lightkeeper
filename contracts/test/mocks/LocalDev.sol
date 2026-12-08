@@ -13,6 +13,13 @@ contract MockRegistry {
     function lockFor(address payer) external payable {
         lockedBalanceOf[payer] += msg.value;
     }
+
+    /// A vault's max_gasprice (P) starts at 0 and is set by the vault owner (the payer) only.
+    mapping(address => uint256) public maxGasPriceOf;
+
+    function setMaxGasPrice(uint256 p) external {
+        maxGasPriceOf[msg.sender] = p;
+    }
 }
 
 /// @dev Demo app for local integration tests: bump(0) reverts, like the challenge reference app.
