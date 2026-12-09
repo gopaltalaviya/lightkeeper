@@ -17,6 +17,9 @@ interface Vm {
     function parseJsonBytes32Array(string calldata json, string calldata key) external pure returns (bytes32[] memory);
     function parseJsonUint(string calldata json, string calldata key) external pure returns (uint256);
     function deal(address, uint256) external;
+    function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData, address emitter) external;
+    function startPrank(address) external;
+    function stopPrank() external;
     function etch(address target, bytes calldata code) external;
     function chainId(uint256) external;
     function parseJsonAddress(string calldata json, string calldata key) external pure returns (address);

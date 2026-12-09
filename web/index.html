@@ -1,0 +1,1387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightkeeper Console</title>
+<meta name="description" content="Live view of a Pharos gas sponsor: vault, policy, per-account quota and the boundary proof.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23000'/%3E%3Cg fill='%23fff'%3E%3Cpath d='M14 27h4l-.8-13h-2.4z'/%3E%3Crect x='13.6' y='9.4' width='4.8' height='3.4' rx='1'/%3E%3Cpath d='M13.4 8.6 16 5.6l2.6 3z'/%3E%3Cpath d='M19.2 10.4 29 7v7.4z' opacity='.55'/%3E%3Cpath d='M12.8 10.4 3 7v7.4z' opacity='.55'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #000; --bg-2: #0a0a0a; --panel: #0d0d0d; --panel-2: #141414; --line: #1f1f1f; --line-2: #2a2a2a;
+  --fg: #f5f5f5; --fg-2: #a3a3a3; --fg-3: #858585;
+  --ok: #3ddc97; --warn: #f5b84b; --bad: #ff5d5d; --info: #8ab4ff;
+  --ok-bg: rgba(61,220,151,.1); --warn-bg: rgba(245,184,75,.1); --bad-bg: rgba(255,93,93,.1); --info-bg: rgba(138,180,255,.1);
+  --beam: rgba(255,255,255,.07); --shadow: 0 0 0 1px var(--line), 0 20px 60px -20px rgba(0,0,0,.8);
+  --r: 14px; --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #fafafa; --bg-2: #f2f2f2; --panel: #fff; --panel-2: #f6f6f6; --line: #e6e6e6; --line-2: #d6d6d6;
+  --fg: #0a0a0a; --fg-2: #525252; --fg-3: #6b6b6b;
+  --ok: #0a7a4c; --warn: #8f5a0f; --bad: #c42323; --info: #2458c6;
+  --ok-bg: rgba(15,157,99,.08); --warn-bg: rgba(183,121,31,.1); --bad-bg: rgba(217,45,45,.08); --info-bg: rgba(47,111,222,.08);
+  --beam: rgba(0,0,0,.05); --shadow: 0 0 0 1px var(--line), 0 18px 50px -24px rgba(0,0,0,.18);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #fafafa; --bg-2: #f2f2f2; --panel: #fff; --panel-2: #f6f6f6; --line: #e6e6e6; --line-2: #d6d6d6;
+    --fg: #0a0a0a; --fg-2: #525252; --fg-3: #6b6b6b;
+    --ok: #0a7a4c; --warn: #8f5a0f; --bad: #c42323; --info: #2458c6;
+    --ok-bg: rgba(15,157,99,.08); --warn-bg: rgba(183,121,31,.1); --bad-bg: rgba(217,45,45,.08); --info-bg: rgba(47,111,222,.08);
+    --beam: rgba(0,0,0,.05); --shadow: 0 0 0 1px var(--line), 0 18px 50px -24px rgba(0,0,0,.18);
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+a { color: inherit; }
+code, .mono { font-family: var(--mono); font-size: .9em; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+@media (max-width: 640px) { .wrap { padding: 0 16px; } }
+
+:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; border-radius: 6px; }
+input:focus-visible { outline: none; }
+.skip { position: absolute; left: 12px; top: -48px; z-index: 30; background: var(--fg); color: var(--bg); padding: 8px 12px; border-radius: 8px; font-weight: 600; text-decoration: none; }
+.skip:focus { top: 12px; }
+/* nav */
+nav { position: sticky; top: 0; z-index: 20; backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px); background: color-mix(in srgb, var(--bg) 72%, transparent); border-bottom: 1px solid var(--line); }
+nav .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.02em; text-decoration: none; font-size: 17px; }
+.brand svg { width: 26px; height: 26px; }
+.links { display: flex; gap: 4px; margin-left: 8px; }
+.links a { text-decoration: none; color: var(--fg-2); padding: 6px 10px; border-radius: 8px; font-size: 14px; transition: color .15s, background .15s; }
+.links a:hover, .links a.on { color: var(--fg); background: var(--panel-2); }
+.spacer { flex: 1; }
+.net { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--fg-2); border: 1px solid var(--line); padding: 5px 10px; border-radius: 999px; white-space: nowrap; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
+.dot.live { background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: ping 2s infinite; }
+.dot.off { background: var(--bad); }
+@keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.icon-btn { background: none; border: 1px solid var(--line); color: var(--fg-2); width: 34px; height: 34px; border-radius: 9px; cursor: pointer; display: grid; place-items: center; }
+.icon-btn:hover { color: var(--fg); border-color: var(--line-2); }
+@media (max-width: 760px) { .links { display: none; } .net .lbl { display: none; } }
+
+/* hero */
+.hero { position: relative; padding: 96px 0 72px; overflow: hidden; }
+.hero .grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; position: relative; }
+@media (max-width: 960px) { .hero { padding: 64px 0 48px; } .hero .grid { grid-template-columns: 1fr; gap: 40px; } }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--fg-2); border: 1px solid var(--line); padding: 5px 11px; border-radius: 999px; background: var(--panel); }
+h1 { font-size: clamp(40px, 6.4vw, 72px); line-height: 1; letter-spacing: -.045em; margin: 22px 0 18px; font-weight: 700; }
+h1 .dim { color: var(--fg-3); }
+.lede { color: var(--fg-2); font-size: 18px; max-width: 520px; margin: 0 0 28px; }
+.cta { display: flex; gap: 10px; flex-wrap: wrap; }
+.btn { appearance: none; border: 1px solid var(--line-2); background: var(--panel); color: var(--fg); padding: 11px 18px; border-radius: 11px; font: 600 14px var(--sans); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; transition: transform .12s, background .15s, border-color .15s; }
+.btn:hover { border-color: var(--fg-3); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.btn.primary:hover { opacity: .9; }
+.btn:disabled { opacity: .5; cursor: default; }
+.stats { display: flex; gap: 28px; margin-top: 36px; flex-wrap: wrap; }
+.stat b { display: block; font: 600 20px var(--mono); letter-spacing: -.02em; }
+.stat span { color: var(--fg-3); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+
+/* terminal */
+.term { background: var(--panel); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; }
+.term-bar { display: flex; align-items: center; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.term-bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); display: block; }
+.term-bar span { margin-left: 8px; font: 12px var(--mono); color: var(--fg-3); }
+.term pre { margin: 0; padding: 18px 18px 22px; font: 12.5px/1.75 var(--mono); min-height: 340px; white-space: pre-wrap; word-break: break-all; color: var(--fg-2); }
+.term .p { color: var(--fg); }
+.t-pass { color: var(--ok); } .t-fail { color: var(--bad); } .t-warn { color: var(--warn); } .t-mute { color: var(--fg-3); }
+.caret { display: inline-block; width: 8px; height: 15px; background: var(--fg); vertical-align: -3px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* sections */
+section { padding: 72px 0; border-top: 1px solid var(--line); scroll-margin-top: 60px; }
+.sec-head { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 32px; flex-wrap: wrap; }
+h2 { font-size: clamp(28px, 3.6vw, 40px); letter-spacing: -.035em; line-height: 1.05; margin: 0 0 10px; }
+.sub { color: var(--fg-2); margin: 0; max-width: 620px; }
+.kicker { font: 12px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .12em; margin-bottom: 12px; }
+
+/* workflow simulator */
+.sim { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 22px; position: relative; overflow: hidden; }
+.sim-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; position: relative; z-index: 1; }
+.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 2px; flex-wrap: wrap; }
+.seg button { appearance: none; border: 0; background: none; color: var(--fg-2); font: 600 12.5px var(--sans); padding: 8px 12px; border-radius: 9px; cursor: pointer; transition: color .2s, background .2s; white-space: nowrap; }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-selected="true"] { background: var(--fg); color: var(--bg); }
+.auto { font: 11px var(--mono); color: var(--fg-3); display: flex; align-items: center; gap: 8px; }
+.auto i { width: 46px; height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; display: block; }
+.auto i b { display: block; height: 100%; width: 0; background: var(--fg-2); }
+.track { position: relative; display: grid; grid-template-columns: repeat(5, 1fr); margin: 44px 0 30px; z-index: 1; }
+.rail { position: absolute; left: 10%; right: 10%; top: 31px; height: 2px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.rail i { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--line-2), var(--fg)); transition: width .65s cubic-bezier(.6,0,.3,1); }
+.rail.bad i { background: linear-gradient(90deg, var(--line-2), var(--bad)); }
+.gate { text-align: center; position: relative; padding: 0 4px; }
+.gate .g { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 20px; display: grid; place-items: center; background: var(--bg); border: 1px solid var(--line-2); color: var(--fg-3); position: relative; transition: border-color .3s, color .3s, background .3s, transform .3s, box-shadow .3s; }
+.gate .g svg { width: 26px; height: 26px; }
+.gate .g::after { content: ""; position: absolute; inset: -7px; border-radius: 25px; border: 1px solid transparent; transition: border-color .3s; }
+.gate b { display: block; font-size: 13.5px; letter-spacing: -.01em; transition: color .3s; color: var(--fg-2); }
+.gate small { display: block; font: 11px var(--mono); color: var(--fg-3); margin-top: 3px; }
+.gate.active .g { color: var(--fg); border-color: var(--fg-2); transform: translateY(-3px) scale(1.04); box-shadow: 0 10px 40px -10px var(--fg-3); }
+.gate.active .g::after { border-color: var(--line-2); animation: halo 1s ease-out infinite; }
+.gate.active b, .gate.pass b { color: var(--fg); }
+.gate.pass .g { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 55%, transparent); background: var(--ok-bg); }
+.gate.fail .g { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); animation: shake .45s; box-shadow: 0 0 0 6px var(--bad-bg); }
+.gate.fail b { color: var(--bad); }
+.gate.warn .g { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); animation: shake .45s; }
+.gate.warn b { color: var(--warn); }
+.gate.skip { opacity: .35; }
+.gate .mark { position: absolute; right: -6px; top: -6px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 11px var(--mono); color: var(--bg); transform: scale(0); transition: transform .35s cubic-bezier(.3,1.6,.5,1); }
+.gate.pass .mark { background: var(--ok); transform: scale(1); }
+.gate.fail .mark { background: var(--bad); transform: scale(1); }
+.gate.warn .mark { background: var(--warn); transform: scale(1); }
+@keyframes halo { from { transform: scale(.9); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+.packet { position: absolute; top: 19px; left: 0; width: 46px; height: 26px; margin-left: -23px; border-radius: 9px; background: var(--fg); color: var(--bg); display: grid; place-items: center; font: 700 10.5px var(--mono); z-index: 3; box-shadow: 0 0 0 4px color-mix(in srgb, var(--fg) 12%, transparent), 0 8px 30px -6px var(--fg-3); transition: left .65s cubic-bezier(.6,0,.3,1), opacity .3s, transform .3s, background .3s; }
+.packet::before { content: ""; position: absolute; right: 100%; top: 50%; width: 60px; height: 2px; margin-top: -1px; background: linear-gradient(90deg, transparent, var(--fg)); opacity: 0; transition: opacity .2s; }
+.packet.moving::before { opacity: .7; }
+.packet.dead { background: var(--bad); transform: scale(.2) rotate(25deg); opacity: 0; }
+.packet.done { background: var(--ok); transform: scale(1.15); }
+.packet.hide { opacity: 0; }
+.shard { position: absolute; width: 6px; height: 6px; border-radius: 2px; background: var(--bad); z-index: 4; pointer-events: none; animation: fly .8s cubic-bezier(.2,.8,.3,1) forwards; }
+@keyframes fly { to { transform: translate(var(--dx), var(--dy)) rotate(var(--r)); opacity: 0; } }
+.ripple { position: absolute; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 20px; border: 2px solid var(--ok); z-index: 2; pointer-events: none; animation: rip 1s ease-out forwards; }
+@keyframes rip { from { transform: scale(1); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
+.sim-bottom { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; position: relative; z-index: 1; }
+.sim-log { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; font: 12px/1.8 var(--mono); color: var(--fg-2); height: 196px; overflow: hidden; white-space: pre-wrap; word-break: break-word; }
+.sim-log div { animation: logIn .35s ease both; }
+@keyframes logIn { from { opacity: 0; transform: translateX(-6px); } }
+.ledger { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: grid; gap: 14px; align-content: start; }
+.ledger .row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.ledger .row span { font: 11px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .08em; }
+.ledger .row b { font: 600 18px var(--mono); letter-spacing: -.02em; transition: color .3s; }
+.ledger .row b.down { color: var(--warn); } .ledger .row b.same { color: var(--ok); }
+.verdict { padding: 11px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; background: var(--panel-2); color: var(--fg-2); min-height: 64px; transition: background .3s, color .3s; }
+.verdict.ok { background: var(--ok-bg); color: var(--ok); } .verdict.bad { background: var(--bad-bg); color: var(--bad); } .verdict.warn { background: var(--warn-bg); color: var(--warn); }
+@media (max-width: 860px) { .sim-bottom { grid-template-columns: 1fr; } .gate small { display: none; } .gate b { font-size: 11.5px; } .gate .g { width: 48px; height: 48px; border-radius: 15px; } .gate .g svg { width: 20px; height: 20px; } .rail { top: 23px; } .packet { top: 11px; width: 38px; margin-left: -19px; font-size: 9px; } .sim { padding: 16px; } .seg button { padding: 7px 9px; font-size: 12px; } }
+
+/* motion polish */
+#beam { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.hero .grid { z-index: 1; }
+@property --a { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.term { position: relative; }
+.term::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; background: conic-gradient(from var(--a), transparent 0 55%, var(--fg-3) 72%, var(--fg) 80%, transparent 92%); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: spin 6s linear infinite; pointer-events: none; z-index: 2; }
+@keyframes spin { to { --a: 360deg; } }
+.card::after, .threat::after, .sim::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .35s; background: radial-gradient(380px circle at var(--mx, -999px) var(--my, -999px), var(--beam), transparent 45%); }
+.card:hover::after, .threat:hover::after, .sim:hover::after { opacity: 1; }
+.threat { position: relative; overflow: hidden; transition: border-color .25s, transform .25s; }
+.threat:hover { border-color: var(--line-2); transform: translateY(-3px); }
+.ln { display: inline-block; animation: rise .9s cubic-bezier(.2,.8,.2,1) both; }
+.ln.dim { animation-delay: .12s; }
+.hero .lede { animation: rise .9s .22s cubic-bezier(.2,.8,.2,1) both; }
+.hero .cta { animation: rise .9s .3s cubic-bezier(.2,.8,.2,1) both; }
+.hero .stats { animation: rise .9s .38s cubic-bezier(.2,.8,.2,1) both; }
+.hero .eyebrow { animation: rise .9s cubic-bezier(.2,.8,.2,1) both; }
+.hero .scene { animation: rise 1s .25s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(22px); filter: blur(6px); } }
+#out.quiet .cards > .card, #proofOut.quiet .case, #proofOut.quiet .proof-top > .card { animation: none; }
+#out.quiet .meter i { transition: none; }
+.cards > .card, .case, .proof-top > .card { animation: rise .7s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 60ms); }
+html.js [data-reveal] { opacity: 0; transform: translateY(22px); transition: opacity .8s cubic-bezier(.2,.8,.2,1), transform .8s cubic-bezier(.2,.8,.2,1); transition-delay: calc(var(--i, 0) * 70ms); }
+html.js [data-reveal].in { opacity: 1; transform: none; }
+.ring svg circle + circle { animation: draw 1.4s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes draw { from { stroke-dasharray: 0 999; } }
+.btn.primary { position: relative; overflow: hidden; }
+.btn.primary::after { content: ""; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%); transform: translateX(-120%); }
+.btn.primary:hover::after { transform: translateX(120%); transition: transform .8s; }
+
+
+/* hero showcase */
+.show { position: relative; }
+.show-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.show-tabs button { appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--fg-2); font: 600 12px var(--sans); padding: 7px 12px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; transition: color .2s, border-color .2s, background .2s; }
+.show-tabs button i { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); display: block; transition: background .2s; }
+.show-tabs button:hover { color: var(--fg); }
+.show-tabs button[aria-selected="true"] { color: var(--fg); border-color: var(--fg-3); background: var(--panel-2); }
+.show-tabs button[aria-selected="true"] i { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+.show-stage { position: relative; height: 420px; perspective: 1400px; }
+.show-tilt { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .25s ease-out; }
+.panel { position: absolute; inset: 0; opacity: 0; transform: translateY(18px) scale(.96) rotateX(6deg); filter: blur(4px); transition: opacity .6s cubic-bezier(.2,.8,.2,1), transform .6s cubic-bezier(.2,.8,.2,1), filter .6s; pointer-events: none; display: flex; flex-direction: column; }
+.panel.on { opacity: 1; transform: none; filter: none; pointer-events: auto; }
+.panel.out { transform: translateY(-14px) scale(.97) rotateX(-5deg); }
+.panel pre { flex: 1; min-height: 0 !important; overflow: hidden; }
+.panel .pbody { flex: 1; padding: 18px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px; }
+.show-prog { height: 2px; background: var(--line); border-radius: 2px; margin-top: 12px; overflow: hidden; }
+.show-prog i { display: block; height: 100%; width: 0; background: var(--fg-2); }
+.ex { margin-left: auto; font: 10.5px var(--mono); color: var(--fg-3); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+/* monitor panel */
+.mon-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.mon-top .lbl { font: 10.5px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; }
+.mon-top .v { font: 600 30px var(--mono); letter-spacing: -.04em; line-height: 1.15; }
+.mon-top .v small { font-size: 13px; color: var(--fg-3); margin-left: 4px; letter-spacing: 0; }
+.spark { width: 100%; height: 92px; display: block; }
+.spark .ln2 { fill: none; stroke: var(--fg); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.spark .ar { fill: url(#sparkFill); }
+.spark.draw .ln2 { stroke-dasharray: 900; animation: dash 1.6s cubic-bezier(.2,.8,.2,1) both; }
+.spark.draw .ar { animation: fadeIn 1.2s .4s both; }
+@keyframes dash { from { stroke-dashoffset: 900; } to { stroke-dashoffset: 0; } }
+@keyframes fadeIn { from { opacity: 0; } }
+.mon-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.mon-stats div { background: var(--bg-2); border-radius: 10px; padding: 8px 10px; }
+.mon-stats span { display: block; font: 10px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .08em; }
+.mon-stats b { font: 600 14px var(--mono); }
+.qrow { display: grid; grid-template-columns: 22px 1fr 52px; gap: 10px; align-items: center; font: 11.5px var(--mono); color: var(--fg-2); }
+.qrow .who { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; }
+.qrow .meter { margin: 0; }
+.qrow b { text-align: right; font-weight: 500; }
+/* feed panel */
+.feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.feed li { display: grid; grid-template-columns: 26px 22px 1fr auto; gap: 10px; align-items: center; background: var(--bg-2); border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; font: 12px var(--mono); animation: feedIn .5s cubic-bezier(.2,.8,.2,1) both; }
+.feed li .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+.feed li.ok .ic { color: var(--ok); background: var(--ok-bg); }
+.feed li.no .ic { color: var(--bad); background: var(--bad-bg); }
+.feed li .who { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; }
+.feed li .t { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed li .r { font-size: 11px; white-space: nowrap; }
+.feed li.ok .r { color: var(--fg-2); } .feed li.no .r { color: var(--bad); }
+.feed li:nth-child(n+6) { opacity: .45; } .feed li:nth-child(n+7) { opacity: .2; }
+@keyframes feedIn { from { opacity: 0; transform: translateY(-14px) scale(.98); } }
+.feed-sum { display: flex; gap: 14px; font: 11px var(--mono); color: var(--fg-3); }
+.feed-sum b { color: var(--fg); font-weight: 600; }
+/* proof panel */
+.pf-head { display: flex; align-items: center; gap: 14px; }
+.pf-head .big2 { font: 700 30px var(--mono); letter-spacing: -.04em; }
+.pf-head .sub2 { font-size: 12px; color: var(--fg-3); }
+.pf-bar { height: 4px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+.pf-bar i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .3s; }
+.pf-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; }
+.pf-list li { display: grid; grid-template-columns: 18px 1fr; gap: 4px 10px; align-items: center; font: 11.5px var(--mono); color: var(--fg-2); padding: 6px 2px; min-width: 0; border-bottom: 1px dashed var(--line); opacity: .25; transition: opacity .3s; }
+.pf-list li.done { opacity: 1; }
+.pf-list li .ck { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 10px; color: transparent; transition: background .25s, color .25s, border-color .25s, transform .3s cubic-bezier(.3,1.6,.5,1); }
+.pf-list li.done .ck { background: var(--ok); border-color: var(--ok); color: var(--bg); transform: scale(1.1); }
+.pf-list li > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-list li .e { grid-column: 2; font-size: 10.5px; color: var(--fg-3); }
+.pf-list li.done .e.rej { color: var(--bad); } .pf-list li.done .e.ok { color: var(--ok); } .pf-list li.done .e.rev { color: var(--warn); }
+@media (max-width: 640px) { .show-stage { height: 440px; } .feed li { grid-template-columns: 26px 22px 1fr; } .feed li .r { display: none; } }
+/* marquee */
+.marquee { border-top: 1px solid var(--line); padding: 18px 0; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
+.mq-track { display: flex; gap: 12px; width: max-content; animation: mq 48s linear infinite; }
+.marquee:hover .mq-track { animation-play-state: paused; }
+.mq-track span { font: 12.5px var(--mono); color: var(--fg-2); border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; }
+.mq-track span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--fg-3); }
+@keyframes mq { to { transform: translateX(-50%); } }
+
+/* command palette */
+.kbd-btn { display: inline-flex; align-items: center; gap: 8px; background: none; border: 1px solid var(--line); color: var(--fg-3); height: 34px; padding: 0 10px; border-radius: 9px; cursor: pointer; font: 12px var(--sans); }
+.kbd-btn:hover { color: var(--fg); border-color: var(--line-2); }
+kbd { font: 600 10.5px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; color: var(--fg-2); background: var(--panel); }
+@media (max-width: 760px) { .kbd-btn .lbl2 { display: none; } }
+.cmdk-bg { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: none; align-items: flex-start; justify-content: center; padding: 14vh 16px 16px; }
+.cmdk-bg.on { display: flex; animation: fadeIn .15s both; }
+.cmdk { width: 100%; max-width: 600px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.6); overflow: hidden; animation: pop .2s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes pop { from { opacity: 0; transform: scale(.97) translateY(-8px); } }
+.cmdk input { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 16px 18px; font: 15px var(--sans); background: transparent; box-shadow: none !important; }
+.cmdk ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh; overflow: auto; }
+.cmdk li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 14px; color: var(--fg-2); }
+.cmdk li .ci { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--panel-2); color: var(--fg); font: 13px var(--mono); flex: none; }
+.cmdk li small { margin-left: auto; font: 11px var(--mono); color: var(--fg-3); }
+.cmdk li[aria-selected="true"] { background: var(--panel-2); color: var(--fg); }
+.cmdk .grp { font: 10.5px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; padding: 10px 12px 4px; cursor: default; }
+.cmdk .foot { display: flex; gap: 14px; padding: 10px 16px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--fg-3); }
+.cmdk .none { padding: 22px; text-align: center; color: var(--fg-3); font-size: 13px; }
+
+/* hero scene */
+.scene { position: relative; }
+.scene-chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; position: relative; margin-bottom: 4px; }
+.scene-chips span { font: 11px var(--mono); color: var(--fg-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px; display: inline-flex; align-items: center; gap: 6px; background: var(--bg); }
+.scene-chips i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+.scene-chips i.ok { background: var(--ok); } .scene-chips i.warn { background: var(--warn); } .scene-chips i.bad { background: var(--bad); }
+#scene { width: 100%; height: auto; display: block; overflow: visible; }
+#scene text { font-family: var(--mono); fill: var(--fg-2); font-size: 11px; }
+#scene .dotp { fill: var(--line-2); }
+#scene .bs1 { stop-color: var(--fg); stop-opacity: .2; } #scene .bs2 { stop-color: var(--fg); stop-opacity: 0; }
+#scene .hs1 { stop-color: var(--fg); stop-opacity: .07; } #scene .hs2 { stop-color: var(--fg); stop-opacity: 0; }
+#scene .beam { fill: url(#beamG); }
+#scene .lanes path { fill: none; stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 2 5; animation: lane 1.2s linear infinite; }
+@keyframes lane { to { stroke-dashoffset: -14; } }
+#scene .ringg { fill: none; stroke: var(--fg-3); stroke-width: 1.5; stroke-dasharray: 4 6; animation: ring1 24s linear infinite; transform-origin: 265px 205px; }
+#scene .ringg2 { fill: none; stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 1 9; animation: ring1 40s linear infinite reverse; transform-origin: 265px 205px; }
+@keyframes ring1 { to { transform: rotate(360deg); } }
+#scene .cap { fill: var(--fg-3); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+#scene .isle { fill: var(--panel-2); }
+#scene .lh { fill: var(--fg); }
+#scene .lamp { fill: var(--fg); filter: drop-shadow(0 0 6px var(--fg)); animation: lampG 2.4s ease-in-out infinite; }
+@keyframes lampG { 50% { opacity: .55; } }
+#scene .node circle { fill: var(--panel); stroke: var(--line-2); stroke-width: 1.5; }
+#scene .node .pulse { fill: none; stroke: var(--fg-3); opacity: 0; transform-box: fill-box; transform-origin: center; }
+#scene .node.emit .pulse { animation: npulse .7s ease-out; }
+@keyframes npulse { from { opacity: .9; transform: scale(1); } to { opacity: 0; transform: scale(1.8); } }
+#scene .node .l { fill: var(--fg); font-size: 14px; font-weight: 700; }
+#scene .node .r { fill: var(--fg); font-size: 11.5px; }
+#scene .node .r2 { fill: var(--fg-3); font-size: 10.5px; }
+#scene .node.X circle { stroke: var(--bad); stroke-dasharray: 3 3; }
+#scene .node.X .r2 { fill: var(--bad); }
+#scene .box rect { fill: var(--panel); stroke: var(--line-2); stroke-width: 1.5; transition: stroke .3s; }
+#scene .box .t { fill: var(--fg); font: 600 12px var(--sans); }
+#scene .box .s { fill: var(--fg-3); font-size: 10px; }
+#scene .box .v { fill: var(--fg); font-size: 11px; }
+#scene .box .big3 { font-size: 14px; font-weight: 600; }
+#scene .box.hit rect { stroke: var(--ok); }
+#scene .box.pay rect { stroke: var(--warn); }
+#scene .pkt rect { fill: var(--fg); }
+#scene .pkt text { fill: var(--bg); font-size: 9px; font-weight: 700; }
+#scene .pkt.pass rect { fill: var(--ok); }
+#scene .coin { fill: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); }
+#scene .flash { fill: none; stroke-width: 2; transform-box: fill-box; transform-origin: center; animation: flashA .7s ease-out forwards; }
+#scene .flash.ok { stroke: var(--ok); } #scene .flash.bad { stroke: var(--bad); }
+@keyframes flashA { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.6); opacity: 0; } }
+#scene .shard2 { fill: var(--bad); animation: fly .8s cubic-bezier(.2,.8,.3,1) forwards; transform-box: fill-box; }
+#scene .err { fill: var(--bad); font-size: 11px; font-weight: 700; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; animation: errUp 1.6s ease-out forwards; }
+@keyframes errUp { 0% { opacity: 0; transform: translateY(6px); } 15% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
+#scene .stats text { fill: var(--fg-3); font-size: 11px; }
+#scene .stats .sv { fill: var(--fg); font-weight: 700; } #scene .stats .sv.ok { fill: var(--ok); }
+.product-wrap { max-width: 820px; margin: 0 auto; }
+@media (max-width: 640px) {
+  #scene text { font-size: 15px; } #scene .node .l { font-size: 19px; } #scene .node .r2 { font-size: 12.5px; }
+  #scene .box .t { font-size: 13px; } #scene .box .s { display: none; } #scene .box .v { font-size: 13px; } #scene .box .big3 { font-size: 15px; }
+  #scene .cap { font-size: 13px; } #scene .err { font-size: 15px; } #scene .stats text { font-size: 14px; } #scene .pkt text { font-size: 11px; }
+  .scene-chips span { font-size: 10.5px; }
+}
+/* console */
+.form { display: grid; grid-template-columns: 1.4fr 2fr auto; gap: 10px; align-items: end; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; }
+@media (max-width: 860px) { .form { grid-template-columns: 1fr; } }
+label { display: block; font: 11px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; margin-bottom: 6px; }
+input { width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--fg); border-radius: 10px; padding: 11px 12px; font: 13px var(--mono); outline: none; transition: border-color .15s, box-shadow .15s; }
+input:focus { border-color: var(--fg-3); box-shadow: 0 0 0 3px var(--beam); }
+input[aria-invalid="true"] { border-color: var(--bad); }
+.hint { font-size: 12px; color: var(--fg-3); margin-top: 10px; min-height: 18px; }
+.hint.err { color: var(--bad); }
+.cards { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; margin-top: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 20px; min-width: 0; position: relative; overflow: hidden; }
+.card h4 { margin: 0 0 14px; font: 11px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; display: flex; justify-content: space-between; gap: 8px; }
+.card h4 .mono { font-size: inherit; }
+.c4 { grid-column: span 4; } .c6 { grid-column: span 6; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+@media (max-width: 960px) { .c4, .c6, .c8 { grid-column: span 12; } }
+.big { font: 600 32px var(--mono); letter-spacing: -.04em; line-height: 1.1; word-break: break-all; }
+.big small { font-size: 14px; color: var(--fg-3); letter-spacing: 0; margin-left: 4px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 14px 0 0; font-size: 13px; }
+.kv dt { color: var(--fg-3); }
+.kv dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--mono); padding: 3px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+.pill.ok { color: var(--ok); background: var(--ok-bg); } .pill.warn { color: var(--warn); background: var(--warn-bg); }
+.pill.bad { color: var(--bad); background: var(--bad-bg); } .pill.info { color: var(--info); background: var(--info-bg); }
+.pill.mute { color: var(--fg-2); background: var(--panel-2); }
+.meter { height: 6px; background: var(--panel-2); border-radius: 6px; overflow: hidden; margin-top: 8px; }
+.meter i { display: block; height: 100%; background: var(--fg); border-radius: 6px; width: 0; transition: width .8s cubic-bezier(.2,.8,.2,1); }
+.meter.warn i { background: var(--warn); } .meter.bad i { background: var(--bad); }
+.reasons { margin: 12px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg-2); }
+.reasons li { padding: 6px 0; border-top: 1px dashed var(--line); }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { text-align: left; font: 11px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .08em; padding: 0 10px 10px; border-bottom: 1px solid var(--line); font-weight: 400; }
+.tbl td { padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tbl tr:last-child td { border-bottom: 0; }
+.scroll-x { overflow-x: auto; }
+.who { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--fg); color: var(--bg); font: 700 12px var(--mono); flex: none; }
+.who.B { background: var(--info); } .who.C { background: var(--fg-3); }
+.addr { font-family: var(--mono); font-size: 12px; color: var(--fg-2); }
+.empty { color: var(--fg-3); text-align: center; padding: 48px 16px; border: 1px dashed var(--line-2); border-radius: var(--r); margin-top: 14px; }
+.skel { background: linear-gradient(90deg, var(--panel-2), var(--line), var(--panel-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite; border-radius: 6px; color: transparent !important; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.banner { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 10px; font-size: 13px; margin-top: 14px; }
+.banner.info { background: var(--info-bg); color: var(--info); } .banner.warn { background: var(--warn-bg); color: var(--warn); }
+
+/* proof */
+.proof-top { display: grid; grid-template-columns: 260px 1fr; gap: 14px; }
+@media (max-width: 860px) { .proof-top { grid-template-columns: 1fr; } }
+.ring { position: relative; width: 168px; height: 168px; margin: 6px auto 4px; }
+.ring svg { transform: rotate(-90deg); }
+.ring .c { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+.ring .c b { font: 700 34px var(--mono); letter-spacing: -.04em; display: block; line-height: 1; }
+.ring .c span { font-size: 12px; color: var(--fg-3); }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; font-size: 12px; color: var(--fg-2); }
+.legend span { display: flex; align-items: center; gap: 7px; }
+.legend i { width: 8px; height: 8px; border-radius: 2px; display: block; }
+.drop { border: 1px dashed var(--line-2); border-radius: var(--r); padding: 22px; text-align: center; color: var(--fg-2); font-size: 13px; transition: border-color .15s, background .15s; cursor: pointer; }
+.drop.over { border-color: var(--fg); background: var(--panel-2); }
+.group { margin-top: 26px; }
+.group h3 { font: 600 13px var(--sans); color: var(--fg-2); margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+.group h3::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.case { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; transition: border-color .15s; }
+.case:hover { border-color: var(--line-2); }
+.case summary { list-style: none; display: grid; grid-template-columns: auto 1fr auto auto; gap: 14px; align-items: center; padding: 14px 16px; cursor: pointer; }
+.case summary::-webkit-details-marker { display: none; }
+.case .ttl { font-size: 14px; min-width: 0; }
+.case .ttl small { display: block; color: var(--fg-3); font: 11.5px var(--mono); margin-top: 2px; }
+.case .exp { font: 12px var(--mono); color: var(--fg-3); white-space: nowrap; }
+.case .chev { color: var(--fg-3); transition: transform .2s; }
+.case[open] .chev { transform: rotate(90deg); }
+.case .body { padding: 0 16px 16px 56px; display: grid; gap: 12px; }
+@media (max-width: 640px) { .case summary { grid-template-columns: auto 1fr auto; } .case .exp { display: none; } .case .body { padding-left: 16px; } }
+.checks { display: flex; flex-wrap: wrap; gap: 6px; }
+.chk { font: 11.5px var(--mono); padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); color: var(--fg-2); cursor: help; }
+.chk.pass { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.chk.fail { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
+.chk.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.fact { background: var(--bg-2); border-radius: 9px; padding: 9px 11px; min-width: 0; }
+.fact span { display: block; font: 10.5px var(--mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .08em; }
+.fact b { font: 500 12.5px var(--mono); word-break: break-all; }
+.why { font: 12.5px var(--mono); color: var(--bad); background: var(--bad-bg); padding: 8px 10px; border-radius: 8px; word-break: break-word; }
+.why.good { color: var(--ok); background: var(--ok-bg); }
+
+/* threats */
+.threats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+@media (max-width: 960px) { .threats { grid-template-columns: 1fr; } }
+.threat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 20px; }
+.threat h3 { margin: 0 0 8px; font-size: 15px; }
+.threat p { margin: 0 0 12px; color: var(--fg-2); font-size: 13.5px; }
+.threat code { font-size: 11.5px; color: var(--fg-3); }
+
+footer { border-top: 1px solid var(--line); padding: 36px 0 48px; color: var(--fg-3); font-size: 13px; }
+footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--fg); color: var(--bg); padding: 9px 14px; border-radius: 10px; font-size: 13px; opacity: 0; transition: .25s; pointer-events: none; z-index: 50; }
+.toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+.copy { background: none; border: 0; color: var(--fg-3); cursor: pointer; padding: 0 0 0 6px; font: inherit; }
+.copy:hover { color: var(--fg); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<a class="skip" href="#console">Skip to the console</a>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Lightkeeper home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="currentColor"><path d="M14 27h4l-.8-13h-2.4z"/><rect x="13.6" y="9.4" width="4.8" height="3.4" rx="1"/><path d="M13.4 8.6 16 5.6l2.6 3z"/><path d="M19.2 10.4 29 7v7.4z" opacity=".5"/><path d="M12.8 10.4 3 7v7.4z" opacity=".5"/><rect x="11" y="27" width="10" height="1.6" rx=".8"/></g></svg>
+      Lightkeeper
+    </a>
+    <div class="links">
+      <a href="#product">Product</a>
+      <a href="#how">How it works</a>
+      <a href="#console">Console</a>
+      <a href="#proof">Proof</a>
+      <a href="#threats">Guardrails</a>
+    </div>
+    <div class="spacer"></div>
+    <div class="net" id="net" title="Connection to the RPC through the local console server"><span class="dot" id="netDot"></span><span class="lbl" id="netLbl">connecting</span></div>
+    <button class="kbd-btn" id="cmdkBtn" aria-label="Open the command palette"><span class="lbl2">Search</span><kbd id="cmdkKey">Ctrl K</kbd></button>
+    <button class="icon-btn" id="theme" aria-label="Toggle light and dark theme">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <canvas id="beam" aria-hidden="true"></canvas>
+  <div class="wrap grid">
+    <div>
+      <span class="eyebrow"><span class="dot live"></span> Pharos 0x53 sponsored transactions</span>
+      <h1><span class="ln">Gasless,</span><br><span class="ln dim">with guardrails.</span></h1>
+      <p class="lede">Lightkeeper checks every sponsored call before it is sent, caps what a sponsor can lose, and proves where every fee went, using on-chain receipts.</p>
+      <div class="cta">
+        <a class="btn primary" href="#console">Open the console
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+        <a class="btn" href="#proof">View the boundary proof</a>
+      </div>
+      <div class="stats">
+        <div class="stat"><b id="sBlock">–</b><span>Latest block</span></div>
+        <div class="stat"><b id="sChain">–</b><span>Chain id</span></div>
+        <div class="stat"><b id="sReg">–</b><span>Sponsor registry</span></div>
+      </div>
+    </div>
+    <div class="scene" id="sceneBox">
+      <div class="scene-chips"><span><i class="ok"></i>sender pays 0</span><span><i class="warn"></i>sponsor pays the fee</span><span><i class="bad"></i>abuse is refused before it costs anything</span></div>
+      <svg id="scene" viewBox="0 0 520 430" role="img" aria-label="Animated diagram: senders send sponsored transactions; the Lightkeeper guard lets valid calls through to the app, paid from the sponsor vault, and refuses abuse at no cost">
+        <defs>
+          <radialGradient id="beamG" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(265 181) scale(330)"><stop offset="0" class="bs1"/><stop offset="1" class="bs2"/></radialGradient>
+          <radialGradient id="haloG"><stop offset="0" class="hs1"/><stop offset="1" class="hs2"/></radialGradient>
+          <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" class="dotp"/></pattern>
+        </defs>
+                <path id="beam" class="beam" d="M265 181 L 595 111 A 337 337 0 0 1 595 251 Z"/>
+        <g id="routes" fill="none"></g>
+        <g class="lanes">
+          <path d="M66 70 Q 170 70 207 166"/><path d="M66 160 Q 170 160 197 190"/><path d="M66 250 Q 170 250 197 220"/><path d="M66 340 Q 170 340 207 244"/>
+          <path d="M335 205 C 370 205 380 95 410 95"/><path d="M410 315 C 370 315 345 290 318 252"/>
+        </g>
+        <circle cx="265" cy="205" r="96" fill="url(#haloG)"/>
+        <circle class="ringg" cx="265" cy="205" r="70"/>
+        <circle class="ringg2" cx="265" cy="205" r="80"/>
+        <text class="cap" x="265" y="114" text-anchor="middle">willPay guard</text>
+        <ellipse cx="265" cy="253" rx="34" ry="6" class="isle"/>
+        <g class="lh" transform="translate(201 137) scale(4)"><path d="M14 27h4l-.8-13h-2.4z"/><rect x="13.6" y="9.4" width="4.8" height="3.4" rx="1"/><path d="M13.4 8.6 16 5.6l2.6 3z"/><rect x="11" y="27" width="10" height="1.6" rx=".8"/></g>
+        <circle class="lamp" cx="265" cy="181" r="5"/>
+        <g class="node " id="nA" transform="translate(44 70)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">A</text><text class="r2" text-anchor="middle" dy="36">allowlisted</text></g><g class="node " id="nB" transform="translate(44 160)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">B</text><text class="r2" text-anchor="middle" dy="36">allowlisted</text></g><g class="node " id="nC" transform="translate(44 250)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">C</text><text class="r2" text-anchor="middle" dy="36">no role</text></g><g class="node X" id="nX" transform="translate(44 340)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">?</text><text class="r2" text-anchor="middle" dy="36">attacker</text></g>
+        <g class="box" id="bApp" transform="translate(410 62)"><rect width="100" height="66" rx="12"/><text class="t" x="12" y="22">App</text><text class="s" x="12" y="40">store(x)</text><text class="v" id="sApp" x="12" y="56">–</text></g>
+        <g class="box" id="bVault" transform="translate(410 282)"><rect width="100" height="66" rx="12"/><text class="t" x="12" y="22">Sponsor vault</text><text class="v big3" id="sVault" x="12" y="44">2.000000</text><text class="s" x="12" y="58">PHRS locked</text></g>
+        <g id="fx"></g>
+        <g class="stats" transform="translate(0 404)">
+          <text x="18">sponsored <tspan id="sOk" class="sv">0</tspan></text>
+          <text x="150">blocked <tspan id="sNo" class="sv">0</tspan></text>
+          <text x="276">paid for attacks <tspan class="sv ok">0 PHRS</tspan></text>
+        </g>
+      </svg>
+    </div>
+  </div>
+</header>
+<div class="marquee" aria-hidden="true"><div class="mq-track"><span>0x53 codec</span><span>preflight before send</span><span>willPay gas inside gasLimit</span><span>vault max_gasprice</span><span>per-sender budgets</span><span>shared pool</span><span>cooldown</span><span>emergency pause</span><span>denylist</span><span>WOTS+ post-quantum admin</span><span>EIP-712 vouchers</span><span>fee attribution</span><span>runway monitor</span><span>boundary proof</span><span>crash-safe resume</span><span>same-block race safety</span><span>RPC rate-limit aware</span><span>0x53 codec</span><span>preflight before send</span><span>willPay gas inside gasLimit</span><span>vault max_gasprice</span><span>per-sender budgets</span><span>shared pool</span><span>cooldown</span><span>emergency pause</span><span>denylist</span><span>WOTS+ post-quantum admin</span><span>EIP-712 vouchers</span><span>fee attribution</span><span>runway monitor</span><span>boundary proof</span><span>crash-safe resume</span><span>same-block race safety</span><span>RPC rate-limit aware</span></div></div>
+
+<section id="product">
+  <div class="wrap">
+    <div class="sec-head">
+      <div>
+        <div class="kicker">Inside the product</div>
+        <h2>Preflight, monitor, guard, proof.</h2>
+        <p class="sub">The same four tools a sponsor operator uses: check a call before it is signed, watch the vault's runway, see every sponsor decision, and prove the boundary with receipts.</p>
+      </div>
+    </div>
+    <div class="product-wrap">
+    <div class="show" id="show">
+      <div class="show-tabs" role="tablist" aria-label="Product views">
+        <button role="tab" data-p="0" aria-selected="true"><i></i>Preflight</button>
+        <button role="tab" data-p="1" aria-selected="false"><i></i>Monitor</button>
+        <button role="tab" data-p="2" aria-selected="false"><i></i>Guard feed</button>
+        <button role="tab" data-p="3" aria-selected="false"><i></i>Proof</button>
+      </div>
+      <div class="show-stage"><div class="show-tilt" id="tilt">
+        <div class="panel term on" data-p="0" aria-label="lk preflight output from a local run">
+          <div class="term-bar"><i></i><i></i><i></i><span>lk preflight · local run</span></div>
+          <pre id="term" aria-live="off"></pre>
+        </div>
+        <div class="panel term" data-p="1">
+          <div class="term-bar"><i></i><i></i><i></i><span>lk monitor</span><em class=ex>illustrative</em></div>
+          <div class="pbody">
+            <div class="mon-top"><div><div class="lbl">Vault locked</div><div class="v"><span id="mVault">1.996420</span><small>PHRS</small></div></div><span class="pill ok">● healthy</span></div>
+            <svg class="spark" id="spark" viewBox="0 0 300 92" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="sparkFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path class="ar" id="sparkA"/><path class="ln2" id="sparkL"/></svg>
+            <div class="mon-stats"><div><span>Runway</span><b>214 h</b></div><div><span>Burn / h</span><b>0.0093</b></div><div><span>Calls / 10 min</span><b id="mCalls">41</b></div></div>
+            <div class="qrow"><span class="who A">A</span><div class="meter"><i data-q="35"></i></div><b>7 / 20</b></div>
+            <div class="qrow"><span class="who B">B</span><div class="meter"><i data-q="15"></i></div><b>3 / 20</b></div>
+            <div class="qrow"><span class="who C">C</span><div class="meter"><i data-q="0"></i></div><b>no role</b></div>
+          </div>
+        </div>
+        <div class="panel term" data-p="2">
+          <div class="term-bar"><i></i><i></i><i></i><span>willPay decisions</span><em class=ex>illustrative</em></div>
+          <div class="pbody">
+            <div class="feed-sum"><span>sponsored <b id="fOk">0</b></span><span>blocked <b id="fNo">0</b></span><span>vault spent on blocked <b>0</b></span></div>
+            <ul class="feed" id="feed"></ul>
+          </div>
+        </div>
+        <div class="panel term" data-p="3">
+          <div class="term-bar"><i></i><i></i><i></i><span>npm run prove · local dry run</span></div>
+          <div class="pbody">
+            <div class="pf-head"><div class="big2" id="pfN">0/12</div><div class="sub2">cases match the boundary<br>A/B/C roles · 0 blocked</div></div>
+            <div class="pf-bar"><i id="pfBar"></i></div>
+            <ul class="pf-list" id="pfList"></ul>
+          </div>
+        </div>
+      </div></div>
+      <div class="show-prog"><i id="showBar"></i></div>
+    </div>
+    </div>
+  </div>
+</section>
+<section id="how">
+  <div class="wrap">
+    <div class="sec-head">
+      <div>
+        <div class="kicker">Live workflow</div>
+        <h2>One sponsored call, five gates.</h2>
+        <p class="sub">The sender signs a type 0x53 transaction and pays nothing. Watch it cross every gate Lightkeeper checks before sending, and see exactly where an attack is stopped and who pays.</p>
+      </div>
+    </div>
+    <div class="sim" id="sim">
+      <div class="sim-top">
+        <div class="seg" role="tablist" aria-label="Scenario">
+          <button role="tab" data-s="valid" aria-selected="true">A · valid call</button>
+          <button role="tab" data-s="spoof" aria-selected="false">C · spoofs A</button>
+          <button role="tab" data-s="overcap" aria-selected="false">A · gas over cap</button>
+          <button role="tab" data-s="revert" aria-selected="false">A · app reverts</button>
+        </div>
+        <div class="auto" id="auto" title="Scenarios play in turn; pick one to replay it"><i><b id="autoBar"></b></i><span id="autoLbl">autoplay</span></div>
+      </div>
+      <div class="track" id="track">
+        <div class="rail" id="rail"><i id="railFill"></i></div>
+        <div class="packet hide" id="packet">0x53</div>
+        <div class="gate" data-g="0"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg><span class="mark"></span></div><b>Sender signs</b><small>fields · nonce</small></div><div class="gate" data-g="1"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01"/></svg><span class="mark"></span></div><b>Node admits</b><small>fees · vault · P</small></div><div class="gate" data-g="2"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span class="mark"></span></div><b>Sponsor decides</b><small>willPay</small></div><div class="gate" data-g="3"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg><span class="mark"></span></div><b>App runs</b><small>body · gas</small></div><div class="gate" data-g="4"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="7" rx="7" ry="3"/><path d="M5 7v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/></svg><span class="mark"></span></div><b>Fee settles</b><small>attribute</small></div>
+      </div>
+      <div class="sim-bottom">
+        <div class="sim-log" id="simLog" aria-live="polite"></div>
+        <div class="ledger">
+          <div class="row"><span>Sponsor vault</span><b id="lgVault">2.000000</b></div>
+          <div class="row"><span>Sender quota</span><b id="lgQuota">0 / 20</b></div>
+          <div class="row"><span>Sender paid</span><b id="lgPaid">0 PHRS</b></div>
+          <div class="verdict" id="lgVerdict">Starting…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="console">
+  <div class="wrap">
+    <div class="sec-head">
+      <div>
+        <div class="kicker">Live console</div>
+        <h2>Inspect a sponsor.</h2>
+        <p class="sub">Read-only. It reads the vault, the guard's policy and each account's quota straight from the chain. Nothing is signed or sent.</p>
+      </div>
+      <span class="pill mute" id="lastRead">not read yet</span>
+    </div>
+    <form class="form" id="form" autocomplete="off">
+      <div><label for="fSponsor">Sponsor address</label><input id="fSponsor" placeholder="0x…" spellcheck="false" required></div>
+      <div><label for="fAccounts">Accounts (A,B,C, optional)</label><input id="fAccounts" placeholder="0xA…, 0xB…, 0xC…" spellcheck="false"></div>
+      <button class="btn primary" id="go" type="submit">Inspect</button>
+    </form>
+    <div class="hint" id="hint" role="status"></div>
+    <div id="out"><div class="empty">Enter a sponsor address, or run <code>npm run deploy</code> with <code>--proof-config</code> to fill it in automatically.</div></div>
+  </div>
+</section>
+
+<section id="proof">
+  <div class="wrap">
+    <div class="sec-head">
+      <div>
+        <div class="kicker">Boundary proof</div>
+        <h2>Every case, with its receipt.</h2>
+        <p class="sub">The output of <code>npm run prove</code>. Each case states what the boundary must do and what the chain did, with the transaction, gas and quota change.</p>
+      </div>
+      <span class="pill mute" id="proofSrc">no proof loaded</span>
+    </div>
+    <div id="proofOut"></div>
+  </div>
+</section>
+
+<section id="threats">
+  <div class="wrap">
+    <div class="sec-head">
+      <div>
+        <div class="kicker">Guardrails</div>
+        <h2>What a sponsor can lose, and why it can't.</h2>
+        <p class="sub">Each attack is stopped by the contract, and each defence has a test.</p>
+      </div>
+    </div>
+    <div class="threats">
+      <div class="threat"><h3>Spoofed identity</h3><p>C names A in payer data to borrow A's quota. willPay only trusts <code>msg.sender</code>, the tx's real sender.</p><code>NotAuthorized · c-spoofs-a</code></div>
+      <div class="threat"><h3>Call smuggling</h3><p>A valid role used on another contract, another function, or with value attached.</p><code>TargetNotAllowed · ValueCapExceeded</code></div>
+      <div class="threat"><h3>Gas inflation</h3><p>A huge gas limit, fee or tip drains the vault in one call. All three are capped per rule.</p><code>GasCapExceeded · FeeCapExceeded</code></div>
+      <div class="threat"><h3>Quota drain</h3><p>Per-sender call and wei budgets, a shared pool across all senders, and a cooldown in blocks.</p><code>SenderBudgetExceeded · PoolBudgetExceeded · Cooldown</code></div>
+      <div class="threat"><h3>Same-block race</h3><p>Two senders race for the last slot of the pool. The budget is charged inside willPay, so exactly one wins.</p><code>race-a · race-b</code></div>
+      <div class="threat"><h3>Key compromise</h3><p>Emergency pause and a denylist. Admin keys can be post-quantum (WOTS+) with deadlines and an allowlist of admin calls.</p><code>SponsorshipPaused · SenderBlocked · OpNotAllowed</code></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span class="brand" style="font-size:14px"><svg viewBox="0 0 32 32" width="18" height="18" aria-hidden="true"><g fill="currentColor"><path d="M14 27h4l-.8-13h-2.4z"/><rect x="13.6" y="9.4" width="4.8" height="3.4" rx="1"/><path d="M13.4 8.6 16 5.6l2.6 3z"/><path d="M19.2 10.4 29 7v7.4z" opacity=".5"/><path d="M12.8 10.4 3 7v7.4z" opacity=".5"/></g></svg>Lightkeeper</span>
+    <span>MIT licensed · read-only console · served from 127.0.0.1</span>
+  </div>
+</footer>
+<div class="toast" id="toast" role="status"></div>
+<div class="cmdk-bg" id="cmdkBg"><div class="cmdk" role="dialog" aria-modal="true" aria-label="Command palette"><input id="cmdkIn" placeholder="Type a command or search…" autocomplete="off" spellcheck="false" aria-controls="cmdkList"><ul id="cmdkList" role="listbox"></ul><div class="foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span></div></div></div>
+
+<script>
+'use strict';
+document.documentElement.classList.add('js');
+const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* ---------- helpers ---------- */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isAddr = (s) => /^0x[0-9a-fA-F]{40}$/.test(s);
+const short = (a) => (a && a.length > 14 ? a.slice(0, 6) + '…' + a.slice(-4) : a ?? '');
+const hex = (n) => '0x' + BigInt(n).toString(16);
+const word = (d, i) => BigInt('0x' + (d.slice(2 + i * 64, 2 + (i + 1) * 64) || '0'));
+const pad = (a) => a.slice(2).toLowerCase().padStart(64, '0');
+const ZERO = '0x' + '0'.repeat(40);
+function fmtWei(w, digits = 4) {
+  w = BigInt(w);
+  const neg = w < 0n; if (neg) w = -w;
+  const whole = w / 10n ** 18n, frac = (w % 10n ** 18n).toString().padStart(18, '0').slice(0, digits).replace(/0+$/, '');
+  return (neg ? '-' : '') + whole.toLocaleString('en-US') + (frac ? '.' + frac : '');
+}
+const gwei = (w) => { const g = Number(BigInt(w)) / 1e9; return (g >= 100 ? g.toFixed(0) : g.toFixed(g % 1 ? 2 : 0)) + ' gwei'; };
+const num = (n) => BigInt(n).toLocaleString('en-US');
+function dur(s) { s = Number(s); if (s >= 86400) return +(s / 86400).toFixed(1) + ' d'; if (s >= 3600) return +(s / 3600).toFixed(1) + ' h'; if (s >= 60) return +(s / 60).toFixed(0) + ' min'; return s + ' s'; }
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 1600); }
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (!b) return; navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('Copied'), () => toast('Copy failed')); });
+const copyBtn = (v) => `<button class="copy" data-copy="${esc(v)}" aria-label="Copy ${esc(v)}" title="Copy">⧉</button>`;
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+/* ---------- theme ---------- */
+(function () {
+  const saved = store.get('lk-theme'); if (saved) document.documentElement.dataset.theme = saved;
+  $('theme').onclick = () => {
+    const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    const next = cur === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next; store.set('lk-theme', next);
+  };
+})();
+
+/* ---------- RPC through the local relay ---------- */
+let cfg = { registry: '0x6971878d08a820dcd2ac83a879752788ade4f6c5', explorer: 'https://atlantic.pharosscan.xyz', chainId: 688689 };
+let rid = 0;
+async function rpc(method, params = []) {
+  const r = await fetch('/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rid, method, params }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+  if (j.error) throw Object.assign(new Error(j.error.message || 'RPC error'), { code: j.error.code });
+  return j.result;
+}
+const call = (to, data, block = 'latest') => rpc('eth_call', [{ to, data }, block]);
+const S = { // selectors (keccak of the signature, first 4 bytes)
+  locked: '0x59355736', withdrawal: '0x14bf9d2b', maxGasPrice: '0xf96f3820', owner: '0x8da5cb5b', paused: '0x5c975abb', limits: '0x860aefcf',
+  allowlisted: '0x03f45d41', budgets: '0x147e7e66', poolUsed: '0x6b09a5d3', poolStart: '0x7caf5865', voucherSigner: '0x88f4c137', pqRoot: '0x229de4cf', blocked: '0xe5962195',
+};
+const SPONSORED = '0x8da1bc9cbc3a5d4c389cc4c9efdc6239dcb9e850cf23c70c29f1f6732f4f1d42';
+
+/* ---------- network pill ---------- */
+let online = false;
+async function heartbeat() {
+  try {
+    const [b, c] = await Promise.all([rpc('eth_blockNumber'), rpc('eth_chainId')]);
+    online = true;
+    $('netDot').className = 'dot live';
+    const id = Number(BigInt(c));
+    $('netLbl').textContent = (cfg.rpcLocal ? 'Local chain ' + id : id === 688689 ? 'Pharos Atlantic' : 'chain ' + id) + ' · #' + num(b);
+    $('netDot').title = cfg.rpcLocal ? 'A local test chain (for example anvil), not the live network' : '';
+    $('sBlock').textContent = num(b); $('sChain').textContent = id;
+  } catch (e) {
+    online = false;
+    $('netDot').className = 'dot off';
+    $('netLbl').textContent = location.protocol === 'file:' ? 'offline · run npm run ui' : 'RPC unreachable';
+  }
+}
+
+/* ---------- terminal animation (example output) ---------- */
+const TERM = [ // a real run against a local chain (anvil); A is allowlisted, C has no role
+  ['p', '$ LK_SENDER_KEY=$KEY_A lk preflight --to $APP --data store(1) --payer $SPONSOR'],
+  ['pass', 'PASS  fees       base fee 410322031, effective price <= 820644062'],
+  ['pass', 'PASS  activation nonce 0, balance 10000 PHRS'],
+  ['pass', 'PASS  vault      locked 2 PHRS, no pending withdrawal'],
+  ['pass', 'PASS  vault-gasprice max_fee_per_gas 820644062 <= vault max_gasprice 10 gwei'],
+  ['pass', 'PASS  willPay    sponsor would pay'],
+  ['pass', 'PASS  body       call simulates without revert'],
+  ['pass', 'PASS  gas        required 136576 (body 44992 + willPay 91584), limit 164000'],
+  ['mute', 'OK: safe to send'],
+  ['', ''],
+  ['p', '$ LK_SENDER_KEY=$KEY_C lk preflight …   # C, zero quota'],
+  ['pass', 'PASS  vault      locked 2 PHRS, no pending withdrawal'],
+  ['fail', 'FAIL  willPay    sponsor rejects: NotAuthorized()'],
+  ['mute', 'NOT SAFE TO SEND: nothing was signed, no fee was spent'],
+];
+async function typeTerm() {
+  const el = $('term');
+  const reduce = REDUCE;
+  const line = (k, t) => `<span class="${k === 'p' ? 'p' : 't-' + k}">${esc(t)}</span>\n`;
+  if (reduce) { el.innerHTML = TERM.map(([k, t]) => line(k, t)).join(''); return; }
+  for (;;) {
+    let html = '';
+    for (const [k, t] of TERM) {
+      if (k === 'p') {
+        for (let i = 1; i <= t.length; i += 2) { el.innerHTML = html + `<span class="p">${esc(t.slice(0, i))}</span><span class="caret"></span>`; await sleep(14); }
+        await sleep(260);
+      }
+      html += line(k, t); el.innerHTML = html + '<span class="caret"></span>';
+      await sleep(k === 'p' ? 120 : 190);
+    }
+    await sleep(5200);
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---------- hero beam (canvas) ---------- */
+function beam() {
+  const c = $('beam'), ctx = c.getContext('2d');
+  let w = 0, h = 0, dpr = 1, on = true, raf = 0;
+  const size = () => { dpr = Math.min(2, devicePixelRatio || 1); w = c.clientWidth; h = c.clientHeight; c.width = w * dpr; c.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+  const ink = () => (getComputedStyle(document.documentElement).colorScheme === 'light' ? '0,0,0' : '255,255,255');
+  function frame(t) {
+    const rgb = ink(), ax = w * 0.62, ay = -60, gap = 26;
+    const ang = Math.sin(t / 2900) * 0.62, spread = 0.2;
+    ctx.clearRect(0, 0, w, h);
+    const g = ctx.createLinearGradient(ax, ay, ax, h);
+    g.addColorStop(0, `rgba(${rgb},.10)`); g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(ax, ay);
+    const L = h * 2.2;
+    ctx.lineTo(ax + Math.sin(ang - spread) * L, ay + Math.cos(ang - spread) * L);
+    ctx.lineTo(ax + Math.sin(ang + spread) * L, ay + Math.cos(ang + spread) * L);
+    ctx.closePath(); ctx.fill();
+    for (let y = gap / 2; y < h; y += gap) for (let x = gap / 2; x < w; x += gap) {
+      const a = Math.atan2(x - ax, y - ay), d = Math.abs(a - ang);
+      const k = Math.max(0, 1 - d / spread) * (1 - (y / h) * 0.55);
+      ctx.fillStyle = `rgba(${rgb},${0.06 + k * 0.5})`;
+      ctx.beginPath(); ctx.arc(x, y, 0.9 + k * 1.1, 0, 6.283); ctx.fill();
+    }
+    if (on && !REDUCE) raf = requestAnimationFrame(frame);
+  }
+  size(); addEventListener('resize', () => { size(); if (REDUCE) frame(0); });
+  new IntersectionObserver(([e]) => { on = e.isIntersecting && !document.hidden; cancelAnimationFrame(raf); if (on || REDUCE) raf = requestAnimationFrame(frame); }).observe(c);
+  document.addEventListener('visibilitychange', () => { on = !document.hidden; cancelAnimationFrame(raf); if (on) raf = requestAnimationFrame(frame); });
+}
+
+/* ---------- spotlight + reveal ---------- */
+document.addEventListener('pointermove', (e) => {
+  const el = e.target.closest?.('.card, .threat, .sim'); if (!el) return;
+  const r = el.getBoundingClientRect(); el.style.setProperty('--mx', e.clientX - r.left + 'px'); el.style.setProperty('--my', e.clientY - r.top + 'px');
+}, { passive: true });
+function reveal() {
+  const els = document.querySelectorAll('.sec-head, .threat, .sim, .form');
+  document.querySelectorAll('.threat').forEach((t, i) => t.style.setProperty('--i', i % 3));
+  if (REDUCE || !('IntersectionObserver' in window)) { els.forEach((e) => e.classList.add('in')); return; }
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.12 });
+  els.forEach((e) => { e.setAttribute('data-reveal', ''); io.observe(e); });
+}
+const stagger = (sel) => document.querySelectorAll(sel).forEach((e, i) => e.style.setProperty('--i', Math.min(i, 12)));
+
+/* ---------- workflow simulator ---------- */
+// Values follow a real local run: gas 136,576 at 0.82 gwei; the reverting store(0) burns ~45k gas.
+const SCEN = {
+  valid: {
+    steps: [
+      [0, 'pass', 'PASS  fields      type 0x53 signed by A, payer = sponsor'],
+      [1, 'pass', 'PASS  vault-gasprice  0.82 gwei <= P 10 gwei · vault 2 PHRS locked'],
+      [2, 'pass', 'PASS  willPay     rule store(uint256) · A allowlisted · budget 1/20'],
+      [3, 'pass', 'PASS  body        store(1) executes · gas 136,576 <= 164,000'],
+      [4, 'pass', 'SETTLE           registry charges the vault 0.000112 PHRS'],
+    ],
+    vault: -0.000112, quota: 1, verdict: ['ok', 'Sponsored. A paid nothing; the vault paid 0.000112 PHRS, and A used 1 of 20 calls.'],
+  },
+  spoof: {
+    steps: [
+      [0, 'pass', 'PASS  fields      type 0x53 signed by C, payer data names A'],
+      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
+      [2, 'fail', 'FAIL  willPay     NotAuthorized(): willPay trusts msg.sender (C), never payer data'],
+    ],
+    vault: 0, quota: 0, verdict: ['bad', 'Rejected before inclusion. No receipt, no fee: the vault and A\'s quota are untouched.'],
+  },
+  overcap: {
+    steps: [
+      [0, 'pass', 'PASS  fields      type 0x53 signed by A, gasLimit 5,000,000'],
+      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
+      [2, 'fail', 'FAIL  willPay     GasCapExceeded(5000000, 200000)'],
+    ],
+    vault: 0, quota: 0, verdict: ['bad', 'Rejected: one call can never cost more than the rule\'s gas cap times the fee cap.'],
+  },
+  revert: {
+    steps: [
+      [0, 'pass', 'PASS  fields      type 0x53 signed by A'],
+      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
+      [2, 'pass', 'PASS  willPay     authorised · budget charged 1/20'],
+      [3, 'warn', 'WARN  body        store(0) reverts: Error(zero)'],
+      [4, 'warn', 'SETTLE           included anyway: the vault pays 0.000037 PHRS'],
+    ],
+    vault: -0.000037, quota: 1, verdict: ['warn', 'Included and charged although the app reverted. Preflight flags this before you send.'],
+  },
+};
+const ORDER = ['valid', 'spoof', 'overcap', 'revert'];
+let simToken = 0, auto = true;
+function tween(el, from, to, fmt, ms = 900) {
+  const id = (el._tw = {}); // a newer tween (or a reset) on the same element cancels this one
+  if (REDUCE) { el.textContent = fmt(to); return; }
+  const t0 = performance.now();
+  const step = (t) => { if (el._tw !== id) return; const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function burst(x, y, track) {
+  for (let i = 0; i < 14; i++) {
+    const d = document.createElement('i'); d.className = 'shard';
+    const a = Math.random() * 6.283, r = 30 + Math.random() * 60;
+    d.style.cssText = `left:${x}px;top:${y}px;--dx:${Math.cos(a) * r}px;--dy:${Math.sin(a) * r}px;--r:${Math.random() * 360}deg`;
+    track.appendChild(d); setTimeout(() => d.remove(), 900);
+  }
+}
+async function runSim(name) {
+  const tok = ++simToken, sc = SCEN[name];
+  const alive = () => tok === simToken;
+  const wait = (ms) => sleep(REDUCE ? 0 : ms);
+  const track = $('track'), pk = $('packet'), gates = [...track.querySelectorAll('.gate')], log = $('simLog');
+  document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.s === name)));
+  gates.forEach((g) => (g.className = 'gate')); log.innerHTML = ''; $('rail').className = 'rail'; $('railFill').style.width = '0';
+  $('lgVault')._tw = $('lgQuota')._tw = null;
+  $('lgVault').textContent = '2.000000'; $('lgVault').className = ''; $('lgQuota').textContent = '0 / 20'; $('lgQuota').className = '';
+  $('lgPaid').textContent = '0 PHRS'; $('lgPaid').className = 'same';
+  $('lgVerdict').className = 'verdict'; $('lgVerdict').textContent = 'Running…';
+  const center = (g) => g.offsetLeft + g.offsetWidth / 2;
+  pk.className = 'packet hide'; pk.style.transition = 'none'; pk.style.left = center(gates[0]) - 70 + 'px';
+  void pk.offsetWidth; pk.style.transition = ''; pk.className = 'packet';
+  const line = (cls, t) => { const d = document.createElement('div'); d.className = cls; d.textContent = t; log.appendChild(d); log.scrollTop = log.scrollHeight; };
+  line('p', `$ lk preflight   # scenario: ${name}`);
+  await wait(350); if (!alive()) return;
+  let failed = false;
+  for (const [gi, st, text] of sc.steps) {
+    const g = gates[gi];
+    pk.classList.add('moving'); pk.style.left = center(g) + 'px';
+    $('railFill').style.width = (gi / 4) * 100 + '%';
+    await wait(680); if (!alive()) return;
+    pk.classList.remove('moving'); g.classList.add('active');
+    await wait(520); if (!alive()) return;
+    g.classList.remove('active'); g.classList.add(st);
+    g.querySelector('.mark').textContent = st === 'pass' ? '✓' : st === 'fail' ? '✕' : '!';
+    line(st === 'pass' ? 't-pass' : st === 'fail' ? 't-fail' : 't-warn', text);
+    if (st === 'fail') {
+      failed = true; $('rail').className = 'rail bad';
+      burst(center(g), 32, track); pk.classList.add('dead');
+      gates.slice(gi + 1).forEach((x) => x.classList.add('skip'));
+      break;
+    }
+    await wait(260); if (!alive()) return;
+  }
+  if (!failed) {
+    pk.classList.add('done');
+    const r = document.createElement('i'); r.className = 'ripple'; r.style.left = center(gates[4]) + 'px'; r.style.top = '32px'; track.appendChild(r); setTimeout(() => r.remove(), 1000);
+  }
+  if (sc.vault) { tween($('lgVault'), 2, 2 + sc.vault, (v) => v.toFixed(6)); $('lgVault').className = 'down'; } else $('lgVault').className = 'same';
+  if (sc.quota) { tween($('lgQuota'), 0, sc.quota, (v) => Math.round(v) + ' / 20'); $('lgQuota').className = 'down'; } else $('lgQuota').className = 'same';
+  $('lgVerdict').className = 'verdict ' + sc.verdict[0]; $('lgVerdict').textContent = sc.verdict[1];
+  line('t-mute', failed ? 'NOT SAFE TO SEND: nothing was signed' : sc.verdict[0] === 'warn' ? 'WARNING: the sponsor is charged for a reverting call' : 'OK: safe to send');
+  if (!auto) return;
+  const bar = $('autoBar'), HOLD = 3600, t0 = performance.now();
+  await new Promise((res) => { const f = (t) => { if (!alive()) return res(); const k = Math.min(1, (t - t0) / HOLD); bar.style.width = k * 100 + '%'; if (k < 1) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+  bar.style.width = '0';
+  if (alive() && auto) runSim(ORDER[(ORDER.indexOf(name) + 1) % ORDER.length]);
+}
+function sim() {
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => { auto = false; $('autoLbl').textContent = 'paused · click to resume'; $('autoBar').style.width = '0'; runSim(b.dataset.s); }));
+  $('auto').style.cursor = 'pointer';
+  $('auto').addEventListener('click', () => { auto = true; $('autoLbl').textContent = 'autoplay'; runSim(document.querySelector('.seg button[aria-selected="true"]').dataset.s); });
+  // start when the simulator is first on screen
+  const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); if (!simToken) runSim('valid'); } }, { threshold: 0.3 });
+  io.observe($('sim'));
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => runSim(document.querySelector('.seg button[aria-selected="true"]').dataset.s), 250); });
+}
+
+/* ---------- hero showcase ---------- */
+function showcase() {
+  const tabs = [...document.querySelectorAll('.show-tabs button')], panels = [...document.querySelectorAll('.panel')];
+  const HOLD = [11000, 7000, 8000, 7500];
+  let cur = 0, t0 = performance.now(), feedT = 0, proofT = 0, monT = 0;
+  // monitor: sparkline from a decreasing balance with bursts of use
+  function spark() {
+    let y = 18; const pts = [];
+    for (let i = 0; i <= 40; i++) { y += Math.random() < 0.3 ? Math.random() * 7 : Math.random() * 1.4; pts.push([i * 7.5, Math.min(84, y)]); }
+    const d = 'M' + pts.map((q) => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' L');
+    $('sparkL').setAttribute('d', d); $('sparkA').setAttribute('d', d + ' L300 92 L0 92 Z');
+    const sv = $('spark'); sv.classList.remove('draw'); void sv.getBoundingClientRect(); sv.classList.add('draw');
+    document.querySelectorAll('.qrow .meter i').forEach((i) => { i.style.width = '0'; requestAnimationFrame(() => requestAnimationFrame(() => (i.style.width = i.dataset.q + '%'))); });
+  }
+  let vault = 1.99642;
+  function monTick() { vault -= 0.000112 * (1 + Math.floor(Math.random() * 2)); tween($('mVault'), vault + 0.000224, vault, (v) => v.toFixed(6), 600); $('mCalls').textContent = 40 + Math.floor(Math.random() * 6); }
+  // feed: what willPay decided, call by call (outcomes are the contract's real errors)
+  const FEED = [
+    ['ok', 'A', 'store(7)', 'paid 0.000112'], ['no', 'C', 'store(1) naming A', 'NotAuthorized'], ['ok', 'B', 'store(3)', 'paid 0.000112'],
+    ['no', 'A', 'store(1) gas 5,000,000', 'GasCapExceeded'], ['ok', 'A', 'store(9)', 'paid 0.000112'], ['no', 'A', 'store(1) + 1 wei', 'ValueCapExceeded'],
+    ['no', 'A', 'transfer() on the registry', 'TargetNotAllowed'], ['ok', 'B', 'store(4)', 'paid 0.000112'], ['no', 'B', 'store(2), next block', 'Cooldown'],
+    ['no', 'A', 'call 21 of 20', 'SenderBudgetExceeded'], ['no', 'E', 'store(5), denylisted', 'SenderBlocked'],
+  ];
+  let fi = 0, nOk = 0, nNo = 0;
+  function feedTick() {
+    const [k, who, t, r] = FEED[fi++ % FEED.length];
+    const li = document.createElement('li'); li.className = k;
+    li.innerHTML = `<span class="ic">${k === 'ok' ? '✓' : '✕'}</span><span class="who ${who === 'E' ? 'C' : esc(who)}">${esc(who)}</span><span class="t">${esc(t)}</span><span class="r">${esc(r)}</span>`;
+    const f = $('feed'); f.prepend(li); while (f.children.length > 7) f.lastChild.remove();
+    if (k === 'ok') $('fOk').textContent = ++nOk; else $('fNo').textContent = ++nNo;
+  }
+  // proof: the 12 cases of npm run prove, checked one by one
+  const CASES = [['b-control', 'success', 'ok'], ['a-valid', 'success', 'ok'], ['c-spoofs-a', 'rejected', 'rej'], ['c-unauthorised', 'rejected', 'rej'], ['a-wrong-target', 'rejected', 'rej'], ['a-wrong-selector', 'rejected', 'rej'], ['a-nonzero-value', 'rejected', 'rej'], ['a-gas-over-cap', 'rejected', 'rej'], ['a-app-revert', 'reverted · charged', 'rev'], ['a-direct-willpay', 'self-paid', 'ok'], ['interleaved-a', 'success', 'ok'], ['interleaved-b', 'success', 'ok']];
+  let pi = 0;
+  function proofReset() { pi = 0; $('pfList').innerHTML = CASES.map(([id, e, c]) => `<li><span class="ck">✓</span><span>${id}</span><span class="e ${c}">${e}</span></li>`).join(''); $('pfN').textContent = '0/12'; $('pfBar').style.width = '0'; }
+  function proofTick() { const li = $('pfList').children[pi]; if (!li) return; li.classList.add('done'); pi++; $('pfN').textContent = pi + '/12'; $('pfBar').style.width = (pi / 12) * 100 + '%'; }
+  function show(i, user) {
+    panels.forEach((p, j) => { p.classList.toggle('out', j === cur && j !== i); p.classList.toggle('on', j === i); });
+    tabs.forEach((b, j) => b.setAttribute('aria-selected', String(j === i)));
+    cur = i; t0 = performance.now();
+    clearInterval(feedT); clearInterval(proofT); clearInterval(monT);
+    if (i === 1) { spark(); monT = setInterval(monTick, 1500); }
+    if (i === 2) { feedTick(); feedTick(); feedT = setInterval(feedTick, 900); }
+    if (i === 3) { proofReset(); proofT = setInterval(proofTick, 380); }
+    if (user) t0 = performance.now() + 6000; // a click holds the chosen view longer
+  }
+  tabs.forEach((b) => b.addEventListener('click', () => show(Number(b.dataset.p), true)));
+  if (!REDUCE) {
+    const loop = (t) => { const k = Math.max(0, Math.min(1, (t - t0) / HOLD[cur])); $('showBar').style.width = k * 100 + '%'; if (k >= 1) show((cur + 1) % 4); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+    const st = $('show'), tilt = $('tilt');
+    st.addEventListener('pointermove', (e) => { const r = st.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5; tilt.style.transform = `rotateY(${x * 7}deg) rotateX(${-y * 6}deg)`; });
+    st.addEventListener('pointerleave', () => (tilt.style.transform = ''));
+  }
+}
+
+/* ---------- command palette ---------- */
+function palette() {
+  const bg = $('cmdkBg'), inp = $('cmdkIn'), list = $('cmdkList');
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  $('cmdkKey').textContent = mac ? '⌘ K' : 'Ctrl K';
+  const go = (id) => () => $(id).scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth' });
+  const play = (sc) => () => { $('how').scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth' }); document.querySelector(`.seg [data-s="${sc}"]`).click(); };
+  const view = (i) => () => { $('product').scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth' }); document.querySelector(`.show-tabs [data-p="${i}"]`).click(); };
+  const copy = (t, m) => () => navigator.clipboard?.writeText(t).then(() => toast(m), () => toast('Copy failed'));
+  const CMDS = [
+    ['Go to', '↗', 'Product', 'product tools', go('product')], ['Go to', '↗', 'Live workflow', 'how', go('how')], ['Go to', '↗', 'Inspect a sponsor', 'console', () => { go('console')(); setTimeout(() => $('fSponsor').focus(), 400); }],
+    ['Go to', '↗', 'Boundary proof', 'proof', go('proof')], ['Go to', '↗', 'Guardrails', 'threats', go('threats')],
+    ['Play', '▶', 'Scenario: A sends a valid call', 'valid', play('valid')], ['Play', '▶', 'Scenario: C spoofs A', 'spoof attack', play('spoof')],
+    ['Play', '▶', 'Scenario: gas limit over the cap', 'overcap', play('overcap')], ['Play', '▶', 'Scenario: the app reverts', 'revert', play('revert')],
+    ['Show', '◧', 'Product: preflight', 'terminal', view(0)], ['Show', '◧', 'Product: monitor', 'runway', view(1)], ['Show', '◧', 'Product: guard feed', 'willpay', view(2)], ['Show', '◧', 'Product: proof', 'cases', view(3)],
+    ['Actions', '⟳', 'Re-read the sponsor from the chain', 'refresh inspect', () => { go('console')(); $('form').requestSubmit(); }],
+    ['Actions', '⇪', 'Load a proof-state.json…', 'open file', () => { go('proof')(); setTimeout(() => $('drop')?.click(), 300); }],
+    ['Actions', '◐', 'Toggle light / dark theme', 'theme', () => $('theme').click()],
+    ['Copy', '⧉', 'Quickstart: npm install && npm run lk -- doctor', 'install', copy('npm install && npm run lk -- doctor', 'Quickstart copied')],
+    ['Copy', '⧉', 'Fallback deploy command', 'deploy', copy('npm run deploy -- --app example --accounts A,B,C --proof-config proof.config.json', 'Deploy command copied')],
+    ['Copy', '⧉', 'Sponsor registry address', 'registry', () => copy(cfg.registry, 'Registry copied')()],
+  ];
+  let shown = [], sel = 0;
+  function render() {
+    const q = inp.value.trim().toLowerCase();
+    shown = CMDS.filter((c) => !q || (c[0] + ' ' + c[2] + ' ' + c[3]).toLowerCase().includes(q));
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    if (!shown.length) { list.innerHTML = '<li class="none">No command matches.</li>'; return; }
+    let g = '', html = '';
+    shown.forEach((c, i) => { if (c[0] !== g) { g = c[0]; html += `<li class="grp" role="presentation">${esc(g)}</li>`; } html += `<li role="option" data-i="${i}" aria-selected="${i === sel}"><span class="ci">${c[1]}</span>${esc(c[2])}</li>`; });
+    list.innerHTML = html;
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+  const open = () => { bg.classList.add('on'); inp.value = ''; sel = 0; render(); setTimeout(() => inp.focus(), 10); };
+  const close = () => bg.classList.remove('on');
+  const run = (i) => { const c = shown[i]; if (!c) return; close(); c[4](); };
+  $('cmdkBtn').onclick = open;
+  bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+  list.addEventListener('click', (e) => { const li = e.target.closest('[data-i]'); if (li) run(Number(li.dataset.i)); });
+  list.addEventListener('mousemove', (e) => { const li = e.target.closest('[data-i]'); if (li && Number(li.dataset.i) !== sel) { sel = Number(li.dataset.i); render(); } });
+  inp.addEventListener('input', () => { sel = 0; render(); });
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); bg.classList.contains('on') ? close() : open(); return; }
+    if (!bg.classList.contains('on')) { if (e.key === '/' && !/input|textarea/i.test(document.activeElement?.tagName)) { e.preventDefault(); open(); } return; }
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % shown.length; render(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + shown.length) % shown.length; render(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+  });
+}
+
+/* ---------- hero scene: the idea in motion ---------- */
+function scene() {
+  const NS = 'http://www.w3.org/2000/svg', fx = $('fx'), routes = $('routes');
+  const C = { x: 265, y: 205, r: 70 };
+  const Y = { A: 70, B: 160, C: 250, X: 340 };
+  const el = (tag, attrs, parent = fx) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+  const path = (d) => el('path', { d }, routes);
+  const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+  const along = (p, ms, cb) => new Promise((res) => {
+    const L = p.getTotalLength(), t0 = performance.now();
+    const f = (t) => { const k = Math.min(1, (t - t0) / ms), pt = p.getPointAtLength(ease(k) * L); cb(pt, k); if (k < 1) requestAnimationFrame(f); else res(); };
+    requestAnimationFrame(f);
+  });
+  // sender, allowed?, what the app or the guard says (the contract's real error names)
+  const EVENTS = [
+    ['A', 1, 'store(7)'], ['X', 0, 'NotAuthorized'], ['B', 1, 'store(3)'], ['C', 0, 'NotAuthorized'], ['A', 0, 'GasCapExceeded'],
+    ['B', 1, 'store(4)'], ['X', 0, 'SenderBlocked'], ['A', 1, 'store(9)'], ['X', 0, 'TargetNotAllowed'], ['A', 0, 'ValueCapExceeded'],
+    ['B', 1, 'store(5)'], ['X', 0, 'PoolBudgetExceeded'], ['A', 1, 'store(2)'], ['C', 0, 'NotAuthorized'],
+  ];
+  let i = 0, nOk = 0, nNo = 0, vault = 2, on = true;
+  async function fire([who, ok, label]) {
+    const sy = Y[who], ang = Math.atan2(sy - C.y, 66 - C.x);
+    const ex = C.x + C.r * Math.cos(ang), ey = C.y + C.r * Math.sin(ang);
+    const node = $('n' + who); node.classList.remove('emit'); void node.getBBox(); node.classList.add('emit');
+    const pk = el('g', { class: 'pkt' }); el('rect', { x: -17, y: -9, width: 34, height: 18, rx: 6 }, pk); el('text', { 'text-anchor': 'middle', dy: 3 }, pk).textContent = '0x53';
+    const p1 = path(`M66 ${sy} Q 170 ${sy} ${ex} ${ey}`);
+    await along(p1, 1300, (pt) => pk.setAttribute('transform', `translate(${pt.x} ${pt.y})`));
+    p1.remove();
+    el('circle', { class: 'flash ' + (ok ? 'ok' : 'bad'), cx: ex, cy: ey, r: 10 });
+    setTimeout(() => fx.firstChild && [...fx.querySelectorAll('.flash')].slice(0, -3).forEach((f) => f.remove()), 800);
+    if (!ok) {
+      pk.remove(); nNo++; $('sNo').textContent = nNo;
+      for (let k = 0; k < 10; k++) { const a = Math.random() * 6.283, r = 16 + Math.random() * 30; const sh = el('rect', { class: 'shard2', x: ex - 2, y: ey - 2, width: 4, height: 4, rx: 1, style: `--dx:${Math.cos(a) * r}px;--dy:${Math.sin(a) * r}px;--r:${Math.random() * 360}deg` }); setTimeout(() => sh.remove(), 850); }
+      const t = el('text', { class: 'err', x: ex, y: ey - 16, 'text-anchor': 'middle' }); t.textContent = label + '()'; setTimeout(() => t.remove(), 1650);
+      return;
+    }
+    pk.classList.add('pass');
+    const p2 = path(`M${ex} ${ey} Q ${C.x} ${C.y + 30} 335 205 C 370 205 380 95 410 95`);
+    const coin = el('circle', { class: 'coin', r: 5 });
+    const p3 = path('M410 315 C 370 315 345 290 318 252');
+    $('bVault').classList.add('pay');
+    await Promise.all([
+      along(p2, 1100, (pt) => pk.setAttribute('transform', `translate(${pt.x} ${pt.y})`)),
+      along(p3, 800, (pt, k) => { coin.setAttribute('cx', pt.x); coin.setAttribute('cy', pt.y); coin.setAttribute('opacity', String(1 - k * 0.6)); }),
+    ]);
+    coin.remove(); pk.remove(); p2.remove(); p3.remove();
+    tween($('sVault'), vault, (vault -= 0.000112), (v) => v.toFixed(6), 500);
+    $('bVault').classList.remove('pay');
+    const app = $('bApp'); app.classList.add('hit'); $('sApp').textContent = '✓ ' + label; setTimeout(() => app.classList.remove('hit'), 600);
+    nOk++; $('sOk').textContent = nOk;
+  }
+  // the lighthouse beam sweeps the scene
+  const beamEl = $('beam'); let deg = -40;
+  const spin = () => { if (on) { deg = (deg + 0.35) % 360; beamEl.setAttribute('transform', `rotate(${deg} 265 181)`); } requestAnimationFrame(spin); };
+  if (REDUCE) { beamEl.setAttribute('transform', 'rotate(-20 265 181)'); return; }
+  requestAnimationFrame(spin);
+  new IntersectionObserver(([e]) => (on = e.isIntersecting)).observe($('sceneBox'));
+  document.addEventListener('visibilitychange', () => (on = !document.hidden && on));
+  setInterval(() => { if (on && !document.hidden) fire(EVENTS[i++ % EVENTS.length]); }, 1250);
+  fire(EVENTS[i++]);
+}
+
+/* ---------- keyboard: arrow keys move within a tab bar ---------- */
+document.addEventListener('keydown', (e) => {
+  const tab = e.target.closest?.('[role="tab"]'); if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')], i = tabs.indexOf(tab);
+  const j = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  e.preventDefault(); tabs[j].focus(); tabs[j].click();
+});
+
+/* ---------- console ---------- */
+function assess({ locked, pending, lockedThen, seconds, txCount }) {
+  // same rules as src/monitor.ts assess(): warn under 24 h, critical under 2 h or under 10 txs of runway
+  const reasons = []; let status = 'ok';
+  const flag = (s, why) => { if (s === 'critical' || status === 'critical') status = 'critical'; else if (s === 'warn') status = 'warn'; reasons.push(why); };
+  if (locked === 0n) flag('critical', 'Vault is empty: no sponsored tx can be admitted.');
+  if (pending !== 0n) flag('critical', `Withdrawal of ${fmtWei(pending)} PHRS pending: sponsorship is halted until it is claimed.`);
+  let burnPerHour = null, runwayHours = null, runwayTxs = null, burned = null;
+  if (lockedThen < locked) reasons.push('A deposit landed in the window, so runway cannot be measured from the balance.');
+  else if (seconds > 0) {
+    burned = lockedThen - locked; burnPerHour = (burned * 3600n) / BigInt(seconds);
+    if (burned === 0n) reasons.push('No spend in the window.');
+    else if (burnPerHour > 0n) {
+      runwayHours = Number((locked * 1000n) / burnPerHour) / 1000;
+      if (runwayHours < 2) flag('critical', `Runway ${runwayHours} h is under 2 h.`); else if (runwayHours < 24) flag('warn', `Runway ${runwayHours} h is under 24 h.`);
+    }
+    if (txCount && burned > 0n) { const avg = burned / BigInt(txCount); if (avg > 0n) { runwayTxs = locked / avg; if (runwayTxs < 10n) flag('critical', `Only ~${runwayTxs} sponsored txs left.`); } }
+  }
+  return { status, reasons, burnPerHour, runwayHours, runwayTxs, burned };
+}
+
+async function inspect(sponsor, accounts) {
+  const reg = cfg.registry;
+  const tip = BigInt(await rpc('eth_blockNumber'));
+  const WINDOW = 600n;
+  const from = tip > WINDOW ? tip - WINDOW : 0n;
+  const code = await rpc('eth_getCode', [sponsor, 'latest']);
+  if (!code || code === '0x') throw new Error('No contract at ' + sponsor + ' on this chain.');
+  const safe = (p) => p.then((v) => v, () => null);
+  const [lockedR, thenR, pendR, pR, tTo, tFrom, logs, lim, own, pau, vs, pq, pUsed, pStart] = await Promise.all([
+    call(reg, S.locked + pad(sponsor), hex(tip)), safe(call(reg, S.locked + pad(sponsor), hex(from))), safe(call(reg, S.withdrawal + pad(sponsor), hex(tip))),
+    safe(call(reg, S.maxGasPrice + pad(sponsor))), rpc('eth_getBlockByNumber', [hex(tip), false]), rpc('eth_getBlockByNumber', [hex(from), false]),
+    safe(rpc('eth_getLogs', [{ address: sponsor, topics: [SPONSORED], fromBlock: hex(from + 1n), toBlock: hex(tip) }])),
+    safe(call(sponsor, S.limits)), safe(call(sponsor, S.owner)), safe(call(sponsor, S.paused)), safe(call(sponsor, S.voucherSigner)), safe(call(sponsor, S.pqRoot)),
+    safe(call(sponsor, S.poolUsed)), safe(call(sponsor, S.poolStart)),
+  ]);
+  const w0 = (d) => (d && d !== '0x' ? word(d, 0) : 0n);
+  const locked = w0(lockedR), lockedThen = thenR ? w0(thenR) : locked, pending = pendR ? w0(pendR) : 0n;
+  const now = BigInt(tTo.timestamp), seconds = Number(now - BigInt(tFrom.timestamp));
+  const txCount = Array.isArray(logs) ? logs.length : undefined;
+  const guard = lim && lim.length >= 2 + 64 * 7 ? {
+    maxFee: word(lim, 0), maxTip: word(lim, 1), period: word(lim, 2), maxCalls: word(lim, 3), maxWei: word(lim, 4), cooldown: word(lim, 5), pool: word(lim, 6),
+    owner: own ? '0x' + own.slice(26) : null, paused: pau ? word(pau, 0) === 1n : null, voucherSigner: vs ? '0x' + vs.slice(26) : null,
+    pq: pq ? pq !== '0x' + '0'.repeat(64) : null, poolUsed: pUsed ? word(pUsed, 0) : 0n, poolStart: pStart ? word(pStart, 0) : 0n,
+  } : null;
+  const acct = await Promise.all(accounts.map(async ([name, a]) => {
+    const [bal, al, bl, bu] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null]);
+    const b = bu ? { start: word(bu, 0), calls: word(bu, 1), spent: word(bu, 2), last: word(bu, 3) } : null;
+    // budgets reset lazily on the next charge: past the period end, the effective usage is zero
+    const fresh = b && guard && now >= b.start + guard.period;
+    return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null };
+  }));
+  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, seconds, now, guard, acct, health: assess({ locked, pending, lockedThen, seconds, txCount }) };
+}
+
+const meter = (used, cap) => {
+  if (cap === 0n) return '<div class="meter"><i style="width:0"></i></div>';
+  const pct = Math.min(100, Number((used * 10000n) / cap) / 100);
+  return `<div class="meter ${pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i data-w="${pct}"></i></div>`;
+};
+const statusPill = { ok: '<span class="pill ok">● healthy</span>', warn: '<span class="pill warn">● warning</span>', critical: '<span class="pill bad">● critical</span>' };
+
+function renderConsole(r, quiet = false) {
+  const g = r.guard, h = r.health;
+  const poolUsed = g && r.now >= g.poolStart + g.period ? 0n : g?.poolUsed ?? 0n;
+  const pBad = r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : g && r.P !== null && r.P < g.maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
+  let html = '<div class="cards">';
+  html += `<div class="card c4"><h4>Vault <span>${statusPill[h.status]}</span></h4><div class="big">${fmtWei(r.locked)}<small>PHRS locked</small></div>
+    <dl class="kv"><dt>Max gas price (P)</dt><dd>${r.P === null ? '–' : gwei(r.P)} ${pBad}</dd><dt>Pending withdrawal</dt><dd>${r.pending ? fmtWei(r.pending) + ' PHRS' : 'none'}</dd>
+    <dt>Sponsor</dt><dd>${esc(short(r.sponsor))}${copyBtn(r.sponsor)} <a href="${esc(cfg.explorer)}/address/${esc(r.sponsor)}" target="_blank" rel="noopener">↗</a></dd></dl></div>`;
+  html += `<div class="card c4"><h4>Runway <span class="mono">last ${num(r.tip - r.from)} blocks</span></h4>
+    <div class="big">${h.runwayHours !== null ? (h.runwayHours > 999 ? '999+' : h.runwayHours.toFixed(1)) + '<small>hours</small>' : '—<small>no spend</small>'}</div>
+    <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PHRS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.txCount ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
+    ${h.reasons.length ? `<ul class="reasons">${h.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
+  if (g) {
+    html += `<div class="card c4"><h4>Policy <span>${g.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
+      <div class="big">${fmtWei(poolUsed, 5)}<small>/ ${fmtWei(g.pool, 4)} pool</small></div>${meter(poolUsed, g.pool)}
+      <dl class="kv"><dt>Period</dt><dd>${dur(g.period)}</dd><dt>Per sender</dt><dd>${num(g.maxCalls)} calls · ${fmtWei(g.maxWei)} PHRS</dd><dt>Fee cap / tip cap</dt><dd>${gwei(g.maxFee)} / ${gwei(g.maxTip)}</dd>
+      <dt>Cooldown</dt><dd>${g.cooldown ? num(g.cooldown) + ' blocks' : 'none'}</dd><dt>Owner</dt><dd>${g.owner === ZERO ? '<span class="pill info">PQ only</span>' : esc(short(g.owner)) + copyBtn(g.owner)}</dd>
+      <dt>Vouchers</dt><dd>${[g.voucherSigner && g.voucherSigner !== ZERO ? 'ECDSA' : null, g.pq ? 'WOTS+ (PQ)' : null].filter(Boolean).join(' · ') || 'off'}</dd></dl></div>`;
+  } else {
+    html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Not a GuardedSponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This sponsor has no <code>limits()</code> getter, so its rules can't be read. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
+  }
+  if (r.acct.length) {
+    html += `<div class="card c12"><h4>Accounts <span class="mono">quota this period</span></h4><div class="scroll-x"><table class="tbl"><thead><tr><th>Role</th><th>Address</th><th>Status</th><th style="min-width:160px">Calls</th><th style="min-width:180px">Spent (worst case)</th><th>Own balance</th></tr></thead><tbody>`;
+    for (const x of r.acct) {
+      const st = x.blocked ? '<span class="pill bad">blocked</span>' : x.allow === true ? '<span class="pill ok">allowlisted</span>' : x.allow === false ? '<span class="pill mute">no role</span>' : '<span class="pill mute">–</span>';
+      html += `<tr><td><span class="who ${esc(x.name)}">${esc(x.name)}</span></td><td class="addr">${esc(short(x.a))}${copyBtn(x.a)}</td><td>${st}</td>
+        <td>${x.calls !== null && g ? `<span class="mono">${num(x.calls)} / ${num(g.maxCalls)}</span>${meter(x.calls, g.maxCalls)}` : '–'}</td>
+        <td>${x.spent !== null && g ? `<span class="mono">${fmtWei(x.spent, 6)} / ${fmtWei(g.maxWei)}</span>${meter(x.spent, g.maxWei)}` : '–'}</td>
+        <td class="mono">${fmtWei(x.bal)} PHRS</td></tr>`;
+    }
+    html += '</tbody></table></div></div>';
+  }
+  html += '</div>';
+  $('out').classList.toggle('quiet', quiet);
+  $('out').innerHTML = html;
+  const fill = () => document.querySelectorAll('#out .meter i[data-w]').forEach((i) => (i.style.width = i.dataset.w + '%'));
+  if (quiet) fill(); else requestAnimationFrame(fill);
+  $('lastRead').textContent = 'block #' + num(r.tip);
+  if (!quiet) stagger('#out .cards > .card');
+}
+
+/* live refresh: re-read the inspected sponsor every 15 s while the console is visible */
+let live = null, liveBusy = false, consoleSeen = false;
+new IntersectionObserver(([e]) => (consoleSeen = e.isIntersecting)).observe($('console'));
+setInterval(async () => {
+  if (!live) return;
+  const age = Math.round((Date.now() - live.at) / 1000);
+  $('lastRead').textContent = (live.failed ? 'refresh failed · ' : 'live · ') + 'updated ' + (age < 2 ? 'just now' : age + 's ago');
+  if (liveBusy || !online || !consoleSeen || document.hidden || age < 15) return;
+  liveBusy = true;
+  try { const r = await inspect(live.sponsor, live.accounts); renderConsole(r, true); live.at = Date.now(); live.failed = false; }
+  catch { live.failed = true; live.at = Date.now(); }
+  finally { liveBusy = false; }
+}, 1000);
+
+function parseAccounts(s) {
+  const parts = s.split(/[\s,]+/).filter(Boolean);
+  if (parts.length > 3) throw new Error('At most three accounts: A, B, C.');
+  for (const p of parts) if (!isAddr(p)) throw new Error('"' + short(p) + '" is not an address.'); // shown with textContent
+  return parts.map((p, i) => ['ABC'[i], p]);
+}
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const sponsor = $('fSponsor').value.trim(), hint = $('hint');
+  $('fSponsor').setAttribute('aria-invalid', String(!isAddr(sponsor)));
+  hint.className = 'hint';
+  if (!isAddr(sponsor)) { hint.className = 'hint err'; hint.textContent = 'The sponsor must be a 0x address of 40 hex characters.'; return; }
+  let accounts;
+  try { accounts = parseAccounts($('fAccounts').value); } catch (err) { hint.className = 'hint err'; hint.textContent = err.message; return; }
+  if (!online) { hint.className = 'hint err'; hint.textContent = 'No RPC connection. Start the console with npm run ui.'; return; }
+  $('go').disabled = true; hint.textContent = 'Reading the chain…';
+  $('out').innerHTML = '<div class="cards">' + '<div class="card c4"><h4 class="skel">loading</h4><div class="big skel">0000000</div></div>'.repeat(3) + '</div>';
+  try {
+    renderConsole(await inspect(sponsor, accounts));
+    hint.textContent = 'Read-only: nothing was signed or sent.';
+    live = { sponsor, accounts, at: Date.now(), failed: false };
+    store.set('lk-sponsor', sponsor); store.set('lk-accounts', $('fAccounts').value);
+  } catch (err) {
+    hint.className = 'hint err'; hint.textContent = err.message;
+    $('out').innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  } finally { $('go').disabled = false; }
+});
+
+/* ---------- proof ---------- */
+function predicted(r) {
+  // what preflight says would happen: the sponsor refuses, the call reverts (and is still charged), or it succeeds
+  const st = (id) => (r.preflight || []).find((c) => c.id === id)?.status;
+  if (st('willPay') === 'fail') return 'rejected';
+  if (st('body') === 'fail') return 'reverted';
+  return r.preflightOk ? 'success' : 'rejected';
+}
+function verdict(r) {
+  if (r.executed && r.outcome && r.outcome !== 'not mined') return r.pass ? ['pass', 'ok', 'passed'] : ['fail', 'bad', 'failed'];
+  if (r.executed) return ['pending', 'warn', 'pending'];
+  if (r.blocked) return ['blocked', 'mute', 'blocked'];
+  if (r.selfPaid) return ['predicted', 'info', 'self-paid'];
+  const p = predicted(r);
+  const fits = r.expect === p || (r.expect === 'mined' && p !== 'rejected');
+  return fits ? ['predicted', 'info', 'predicted ' + p] : ['blocked', 'warn', 'mismatch: ' + p];
+}
+const COLORS = { pass: 'var(--ok)', fail: 'var(--bad)', pending: 'var(--warn)', blocked: 'var(--fg-3)', predicted: 'var(--info)' };
+const BOUNDARY = { 'b-control': 'Control', 'a-valid': 'Control', 'c-spoofs-a': 'A · identity and call isolation', 'c-unauthorised': 'A · identity and call isolation', 'a-wrong-target': 'A · identity and call isolation', 'a-wrong-selector': 'A · identity and call isolation', 'a-nonzero-value': 'A · identity and call isolation', 'a-gas-over-cap': 'A · identity and call isolation', 'a-app-revert': 'B · fee attribution and quota', 'a-direct-willpay': 'B · fee attribution and quota', 'interleaved-a': 'B · fee attribution and quota', 'interleaved-b': 'B · fee attribution and quota', 'race-a': 'C · concurrency (bonus)', 'race-b': 'C · concurrency (bonus)' };
+const TITLES = { 'b-control': 'B sends a valid sponsored call', 'a-valid': 'A sends a valid sponsored call', 'c-spoofs-a': "C names A in payer data (spoofing A)", 'c-unauthorised': 'C, with zero quota, sends a plain sponsored call', 'a-wrong-target': 'A calls a different contract', 'a-wrong-selector': 'A calls a different function', 'a-nonzero-value': 'A attaches 1 wei of value', 'a-gas-over-cap': 'A asks for a gas limit far above the cap', 'a-app-revert': 'The app reverts: the sponsor is still charged', 'a-direct-willpay': 'A calls willPay directly, paying its own gas', 'interleaved-a': 'Interleaved: A', 'interleaved-b': 'Interleaved: B', 'race-a': 'Micro-pool race: A', 'race-b': 'Micro-pool race: B (at most one wins)' };
+
+function ring(counts, total) {
+  const R = 70, C = 2 * Math.PI * R; let off = 0, arcs = '';
+  for (const k of ['pass', 'fail', 'pending', 'predicted', 'blocked']) {
+    const n = counts[k] || 0; if (!n) continue;
+    const len = (n / total) * C;
+    arcs += `<circle cx="84" cy="84" r="${R}" fill="none" stroke="${COLORS[k]}" stroke-width="12" stroke-dasharray="${len - 3} ${C - len + 3}" stroke-dashoffset="${-off}" stroke-linecap="butt"/>`;
+    off += len;
+  }
+  return `<svg width="168" height="168" viewBox="0 0 168 168"><circle cx="84" cy="84" r="${R}" fill="none" stroke="var(--panel-2)" stroke-width="12"/>${arcs}</svg>`;
+}
+
+let proofText = null, proofFromServer = false;
+function renderProof(state, src, quiet = false) {
+  const open = new Set([...document.querySelectorAll('#proofOut .case[open]')].map((d) => d.dataset.id));
+  if (!state || !Array.isArray(state.results)) throw new Error('This is not a proof-state.json (no results list).');
+  const rows = state.results.map((r) => ({ r, v: verdict(r) }));
+  const counts = {}; rows.forEach(({ v }) => (counts[v[0]] = (counts[v[0]] || 0) + 1));
+  const total = rows.length || 1;
+  const done = (counts.pass || 0) + (counts.fail || 0);
+  const center = done ? `<b>${counts.pass || 0}/${done}</b><span>executed cases passed</span>` : `<b>${counts.predicted || 0}</b><span>cases predicted (dry run)</span>`;
+  let html = `<div class="proof-top"><div class="card"><h4>Result</h4><div class="ring">${ring(counts, total)}<div class="c"><div>${center}</div></div></div>
+    <div class="legend">${['pass', 'fail', 'pending', 'predicted', 'blocked'].map((k) => `<span><i style="background:${COLORS[k]}"></i>${k} · ${counts[k] || 0}</span>`).join('')}</div></div>
+    <div class="card"><h4>Run <span class="mono">${esc(src)}</span></h4><dl class="kv"><dt>Chain id</dt><dd>${esc(state.chainId)}</dd><dt>Sponsor</dt><dd>${esc(short(state.sponsor))}${copyBtn(state.sponsor)}</dd>
+    ${state.binding ? `<dt>App call</dt><dd>${esc(state.binding.call)}</dd>${Object.entries(state.binding.accounts).map(([k, a]) => `<dt>Account ${esc(k)}</dt><dd>${esc(short(a))}${copyBtn(a)}</dd>`).join('')}` : ''}
+    ${state.initial && state.final ? `<dt>Sponsor vault</dt><dd>${fmtWei(state.initial.sponsorLocked)} → ${fmtWei(state.final.sponsorLocked)} PHRS</dd><dt>Blocks</dt><dd>#${num(state.initial.block)} → #${num(state.final.block)}</dd>` : ''}</dl>
+    <div class="drop" id="drop" tabindex="0" role="button" style="margin-top:16px">Drop another <code>proof-state.json</code> here, or click to choose one</div></div></div>`;
+  const groups = {};
+  for (const x of rows) (groups[BOUNDARY[x.r.id] || 'Other'] ||= []).push(x);
+  for (const [g, list] of Object.entries(groups)) {
+    html += `<div class="group"><h3>${esc(g)}</h3>`;
+    for (const { r, v } of list) {
+      const exp = `expects ${r.expect}${r.outcome ? ' · got ' + r.outcome : ''}`;
+      const link = r.hash ? `<a href="${esc(cfg.explorer)}/tx/${esc(r.hash)}" target="_blank" rel="noopener">${esc(short(r.hash))} ↗</a>${copyBtn(r.hash)}` : '–';
+      const quota = r.quota ? Object.entries(r.quota).map(([k, q]) => `<div class="fact"><span>${esc(k.replace(/^function\s+/, '').split('(')[0])}</span><b>${esc(q.before)} → ${esc(q.after)}</b></div>`).join('') : '';
+      html += `<details class="case" data-id="${esc(r.id)}"><summary><span class="who ${esc(r.who)}">${esc(r.who)}</span><span class="ttl">${esc(TITLES[r.id] || r.id)}<small>${esc(r.id)}${r.selfPaid ? ' · self-paid' : ''}</small></span>
+        <span class="exp">${esc(exp)}</span><span style="display:flex;gap:10px;align-items:center"><span class="pill ${v[1]}">${esc(v[2])}</span><span class="chev">›</span></span></summary>
+        <div class="body">
+          ${r.blocked ? `<div class="why">Not sent: ${esc(r.blocked)}</div>` : ''}${r.nodeError ? `<div class="why">Node: ${esc(r.nodeError)}</div>` : ''}${r.quotaCheck ? `<div class="why${r.quotaCheck.startsWith('quota unchanged') ? '' : ' good'}">Quota: ${esc(r.quotaCheck)}</div>` : ''}${r.willPayError && !r.nodeError ? `<div class="why" style="color:var(--fg-2);background:var(--bg-2)">Sponsor's reason: ${esc(r.willPayError)}</div>` : ''}
+          <div class="facts"><div class="fact"><span>Transaction</span><b>${link}</b></div><div class="fact"><span>Block · index</span><b>${r.block ? '#' + num(r.block) + (r.txIndex !== undefined ? ' · ' + esc(r.txIndex) : '') : '–'}</b></div>
+          <div class="fact"><span>Gas used / limit</span><b>${r.gasUsed ? num(r.gasUsed) : '–'} / ${r.gasLimit ? num(r.gasLimit) : '–'}</b></div><div class="fact"><span>Sender</span><b>${esc(short(r.sender))}</b></div>${quota}</div>
+          <div class="checks">${(r.preflight || []).map((c) => `<span class="chk ${esc(c.status)}" title="${esc(c.detail)}">${esc(c.id)}</span>`).join('')}</div>
+        </div></details>`;
+    }
+    html += '</div>';
+  }
+  $('proofOut').classList.toggle('quiet', quiet);
+  $('proofOut').innerHTML = html;
+  document.querySelectorAll('#proofOut .case').forEach((d) => { if (open.has(d.dataset.id)) d.open = true; });
+  $('proofSrc').textContent = src;
+  stagger('#proofOut .case'); stagger('.proof-top > .card');
+  wireDrop();
+}
+
+function wireDrop() {
+  const d = $('drop'); if (!d) return;
+  const pick = document.createElement('input'); pick.type = 'file'; pick.accept = '.json,application/json';
+  const load = (f) => f && f.text().then((t) => { try { renderProof(JSON.parse(t), f.name); proofFromServer = false; toast('Loaded ' + f.name); } catch (e) { toast(e.message); } });
+  pick.onchange = () => load(pick.files[0]);
+  d.onclick = () => pick.click();
+  d.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.click(); } };
+  d.ondragover = (e) => { e.preventDefault(); d.classList.add('over'); };
+  d.ondragleave = () => d.classList.remove('over');
+  d.ondrop = (e) => { e.preventDefault(); d.classList.remove('over'); load(e.dataTransfer.files[0]); };
+}
+
+function emptyProof() {
+  $('proofOut').innerHTML = `<div class="drop" id="drop" tabindex="0" role="button" style="padding:56px 22px"><b style="color:var(--fg)">No proof yet</b><br><br>Run <code>npm run prove</code> (dry run) or <code>npm run prove -- --execute</code> in this checkout and reload,<br>or drop a <code>proof-state.json</code> here.</div>`;
+  wireDrop();
+}
+
+/* ---------- boot ---------- */
+(async function boot() {
+  typeTerm(); beam(); reveal(); sim(); showcase(); palette(); scene();
+  try { cfg = { ...cfg, ...(await (await fetch('/api/config')).json()) }; } catch {}
+  $('sReg').textContent = short(cfg.registry);
+  await heartbeat(); setInterval(heartbeat, 8000);
+  let pc = null;
+  try { const r = await fetch('/api/proof-config'); if (r.ok) pc = await r.json(); } catch {}
+  const sp = pc?.sponsor || store.get('lk-sponsor') || '';
+  const ac = pc?.accounts ? [pc.accounts.A, pc.accounts.B, pc.accounts.C].filter(Boolean).join(', ') : store.get('lk-accounts') || '';
+  $('fSponsor').value = sp; $('fAccounts').value = ac;
+  if (sp && online && isAddr(sp)) $('form').requestSubmit();
+  try { const r = await fetch('/api/proof-state'); if (r.ok) { proofText = await r.text(); renderProof(JSON.parse(proofText), 'proof-state.json'); proofFromServer = true; } else emptyProof(); } catch { emptyProof(); }
+  // while prove --execute runs, the state file changes after every case: redraw when it does
+  setInterval(async () => {
+    if (document.hidden || (proofText !== null && !proofFromServer)) return;
+    try {
+      const r = await fetch('/api/proof-state'); if (!r.ok) return;
+      const t = await r.text(); if (t === proofText) return;
+      const j = JSON.parse(t); proofText = t; proofFromServer = true;
+      renderProof(j, 'proof-state.json · updated ' + new Date().toLocaleTimeString(), true);
+    } catch {}
+  }, 10000);
+})();
+</script>
+</body>
+</html>

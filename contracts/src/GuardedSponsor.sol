@@ -123,6 +123,9 @@ contract GuardedSponsor is ISponsor, IERC165 {
     event LeafBurned(bytes32 indexed root, uint256 leaf);
     event Swept(address to, uint256 amount);
     event VaultMaxGasPriceSet(uint256 maxGasPrice);
+    event Funded(address indexed from, uint256 amount);
+    event WithdrawRequested(uint256 amount);
+    event WithdrawClaimed(address indexed to, uint256 amount);
 
     // ------------------------------------------------------------------ errors
     error NotSender();
@@ -153,6 +156,7 @@ contract GuardedSponsor is ISponsor, IERC165 {
     error ZeroAddress();
     error SenderBlocked();
     error MalformedPayerData();
+    error GasPriceAboveFeeCap(uint256 maxGasPrice, uint64 feeCap);
 
     constructor(ISponsorRegistry registry_, address owner_, Limits memory limits_) {
         if (address(registry_) == address(0) || owner_ == address(0)) revert ZeroAddress();
@@ -523,26 +527,33 @@ contract GuardedSponsor is ISponsor, IERC165 {
     // ---------------------------------------------------------------- vault
     /// @notice Sets this sponsor's vault max_gasprice (P) in the SponsorRegistry. A new vault has P = 0,
     /// and the node only admits a sponsored tx with max_fee_per_gas <= P, so this must be set before
-    /// anything can be sponsored. Keep it at or below limits.maxFeePerGas: a higher P is never usable.
+    /// anything can be sponsored. It may not exceed limits.maxFeePerGas: willPay refuses any fee above that
+    /// cap, so a higher P would only admit txs the guard then rejects. P = 0 is a valid stop.
     function setRegistryMaxGasPrice(uint256 maxGasPrice) external onlyAdmin {
+        uint64 cap = limits.maxFeePerGas;
+        if (maxGasPrice > cap) revert GasPriceAboveFeeCap(maxGasPrice, cap);
         registry.setMaxGasPrice(maxGasPrice);
         emit VaultMaxGasPriceSet(maxGasPrice);
     }
 
     function fund() external payable {
         registry.lock{value: msg.value}();
+        emit Funded(msg.sender, msg.value);
     }
 
     function requestWithdraw(uint256 amount) external onlyAdmin {
         registry.withdraw(amount);
+        emit WithdrawRequested(amount);
     }
 
     function claimWithdraw(address payable to) external onlyAdmin {
         require(to != address(0), "zero recipient");
         uint256 before = address(this).balance;
         registry.claim();
-        (bool ok,) = to.call{value: address(this).balance - before}("");
+        uint256 amount = address(this).balance - before;
+        (bool ok,) = to.call{value: amount}("");
         require(ok, "transfer failed");
+        emit WithdrawClaimed(to, amount);
     }
 
     /// @notice Recover ether held by the contract itself (not the registry vault).

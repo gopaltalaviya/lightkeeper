@@ -10,7 +10,9 @@ import {
   createPublicClient,
   createWalletClient,
   custom,
+  keccak256,
   parseAbi,
+  parseAbiItem,
   toFunctionSelector,
   type Abi,
   type Address,
@@ -34,8 +36,8 @@ export interface DeployPlan {
   registry: Address;
   /** Reuse an existing guard (resume) instead of deploying a new one. */
   guard?: Address;
-  /** Allowed call: target and function signature, e.g. "function store(uint256 x)". */
-  app: Address;
+  /** Allowed call: target and function signature, e.g. "function store(uint256 x)". "example" deploys StoreApp. */
+  app: Address | 'example';
   call: string;
   maxGas: bigint;
   allow: Address[];
@@ -45,10 +47,13 @@ export interface DeployPlan {
   /** Wei to lock in the vault through fund(); 0 skips funding. */
   fund: bigint;
   voucherSigner?: Address;
+  /** Accounts that must end with no role (the zero-quota account C): checked on-chain, also on resume. */
+  noRole?: Address[];
 }
 
 export interface DeployResult {
   guard: Address;
+  app: Address;
   owner: Address;
   steps: { step: string; tx?: Hex; skipped?: boolean }[];
 }
@@ -76,17 +81,47 @@ export async function deployGuard(
   req: RawRequest,
   key: Hex,
   plan: DeployPlan,
-  opts: { root?: string; log?: (s: string) => void; expectedChainId?: bigint } = {},
+  opts: {
+    root?: string;
+    log?: (s: string) => void;
+    expectedChainId?: bigint;
+    /** Called after every step with what exists so far, so a caller can save resume state as it goes. */
+    onProgress?: (p: { guard?: Address; app?: Address; owner: Address; steps: DeployResult['steps'] }) => void;
+  } = {},
 ): Promise<DeployResult> {
   const log = opts.log ?? (() => {});
   const root = opts.root ?? '.';
-  const transport = custom({ request: ({ method, params }) => req(method, params as unknown[]) });
+  // A send whose response was lost (timeout, dropped connection) is retried by the transport; the node
+  // then answers "already known" or "nonce too low" although it has the tx. If the node knows the hash
+  // of these exact bytes, the send succeeded: return the hash instead of failing (and re-sending later).
+  const send = async (method: string, params: unknown[]) => {
+    try {
+      return await req(method, params);
+    } catch (e) {
+      if (method !== 'eth_sendRawTransaction') throw e;
+      const hash = keccak256(params[0] as Hex);
+      if (await req('eth_getTransactionByHash', [hash]).catch(() => null)) return hash;
+      throw e;
+    }
+  };
+  const transport = custom({ request: ({ method, params }) => send(method, params as unknown[]) }, { retryCount: 0 });
   const chainId = BigInt((await req('eth_chainId', [])) as string);
   if (opts.expectedChainId !== undefined && chainId !== opts.expectedChainId) {
     throw new Error(`the RPC is on chain id ${chainId}, expected ${opts.expectedChainId}; refusing to deploy`);
   }
   if (plan.limits.maxWeiPerPeriod > plan.limits.poolWeiPerPeriod || plan.limits.maxPriorityFeePerGas > plan.limits.maxFeePerGas) {
     throw new Error('limits: per-sender budget must be <= pool budget, and tip cap <= fee cap');
+  }
+  // Everything that can be checked without sending is checked first, so a typo never costs a deployment.
+  const item = parseAbiItem(plan.call);
+  if (item.type !== 'function') throw new Error(`call must be a function signature, got "${plan.call}"`);
+  const selector = toFunctionSelector(item);
+  const lc = (a: Address) => a.toLowerCase();
+  const clash = plan.allow.find((a) => (plan.noRole ?? []).some((n) => lc(n) === lc(a)));
+  if (clash) throw new Error(`${clash} is both to be allowlisted and to have no role`);
+  if (plan.maxGas <= 0n || plan.maxGas >= 2n ** 64n) throw new Error(`maxGas must be between 1 and 2^64-1, got ${plan.maxGas}`);
+  if (plan.vaultMaxGasPrice > plan.limits.maxFeePerGas) {
+    throw new Error(`vault max_gasprice ${plan.vaultMaxGasPrice} is above the guard's fee cap ${plan.limits.maxFeePerGas}; the guard refuses it`);
   }
   if (plan.vaultMaxGasPrice < plan.limits.maxFeePerGas) {
     log(`note: vault max_gasprice ${plan.vaultMaxGasPrice} is below the guard's fee cap ${plan.limits.maxFeePerGas}; txs above it are refused by the node`);
@@ -97,16 +132,30 @@ export async function deployGuard(
   const wallet = createWalletClient({ account, chain, transport });
   const guardArt = loadArtifact(root, 'GuardedSponsor.sol', 'GuardedSponsor');
   const steps: DeployResult['steps'] = [];
+  if (plan.app === 'example' && plan.guard) throw new Error('--app example deploys a new app: on resume (--guard), pass the app address from the first run');
+  if (plan.app !== 'example') {
+    const code = await pub.getCode({ address: plan.app });
+    if (!code || code === '0x') throw new Error(`no contract at ${plan.app} (the app)`);
+  }
+  let app: Address | undefined = plan.app === 'example' ? undefined : plan.app;
+  let guard = plan.guard;
+  const progress = () => opts.onProgress?.({ guard, app, owner: account.address, steps: [...steps] });
 
   const wait = async (step: string, hash: Hex) => {
     const rc = await pub.waitForTransactionReceipt({ hash });
     if (rc.status !== 'success') throw new Error(`${step}: tx ${hash} reverted`);
     steps.push({ step, tx: hash });
     log(`${step}: ${hash}`);
+    if (rc.contractAddress) log(`  created ${rc.contractAddress}`);
     return rc;
   };
 
-  let guard = plan.guard;
+  if (!app) {
+    const a = loadArtifact(root, 'StoreApp.sol', 'StoreApp');
+    app = (await wait('deploy StoreApp (example app)', await wallet.deployContract({ abi: a.abi, bytecode: a.bytecode }))).contractAddress as Address;
+    progress();
+  }
+
   if (!guard) {
     const hash = await wallet.deployContract({ abi: guardArt.abi, bytecode: guardArt.bytecode, args: [plan.registry, account.address, plan.limits] });
     guard = (await wait('deploy GuardedSponsor', hash)).contractAddress as Address;
@@ -115,26 +164,31 @@ export async function deployGuard(
     if (!code || code === '0x') throw new Error(`no contract at ${guard}`);
     steps.push({ step: 'deploy GuardedSponsor', skipped: true });
   }
+  progress();
   const read = (functionName: string, args: unknown[] = []) => pub.readContract({ address: guard!, abi: guardArt.abi, functionName, args } as never) as Promise<unknown>;
   const owner = (await read('owner')) as Address;
   if (owner.toLowerCase() !== account.address.toLowerCase()) throw new Error(`the guard's owner is ${owner}, not the deployer key ${account.address}`);
   const write = async (step: string, functionName: string, args: unknown[], value = 0n) => {
     const hash = await wallet.writeContract({ address: guard!, abi: guardArt.abi, functionName, args, value } as never);
     await wait(step, hash);
+    progress();
   };
   const skip = (step: string) => {
     steps.push({ step, skipped: true });
     log(`${step}: already set`);
+    progress();
   };
 
-  const selector = toFunctionSelector(plan.call);
-  const rule = (await read('rules', [plan.app, selector])) as readonly [boolean, bigint, bigint];
+  const rule = (await read('rules', [app, selector])) as readonly [boolean, bigint, bigint];
   if (rule[0] && rule[1] === plan.maxGas && rule[2] === 0n) skip('setRule');
-  else await write('setRule', 'setRule', [plan.app, selector, true, plan.maxGas, 0n]);
+  else await write('setRule', 'setRule', [app, selector, true, plan.maxGas, 0n]);
 
   for (const a of plan.allow) {
     if ((await read('allowlisted', [a])) as boolean) skip(`setAllowlisted ${a}`);
     else await write(`setAllowlisted ${a}`, 'setAllowlisted', [a, true]);
+  }
+  for (const a of plan.noRole ?? []) {
+    if ((await read('allowlisted', [a])) as boolean) throw new Error(`${a} must have no role but is allowlisted on the guard; remove it (setAllowlisted false) first`);
   }
   if (plan.voucherSigner) {
     if (((await read('voucherSigner')) as Address).toLowerCase() === plan.voucherSigner.toLowerCase()) skip('setVoucherSigner');
@@ -155,5 +209,24 @@ export async function deployGuard(
     if (locked >= plan.fund) skip(`fund (locked ${locked})`);
     else await write(`fund ${plan.fund - locked}`, 'fund', [], plan.fund - locked);
   }
-  return { guard, owner: account.address, steps };
+  return { guard, app: app!, owner: account.address, steps };
+}
+
+/**
+ * The boundary-proof config for a sponsor deployed here (the fallback: a self-deployed sponsor with
+ * equivalent test roles). A and B are allowlisted, C has no role (zero quota); quotas are read from
+ * GuardedSponsor.budgets.
+ */
+export function proofConfigFor(r: DeployResult, plan: DeployPlan, accounts: { A: Address; B: Address; C: Address }) {
+  const over = plan.maxGas * 4n > 5_000_000n ? plan.maxGas * 4n : 5_000_000n;
+  return {
+    sponsor: r.guard,
+    app: r.app,
+    call: plan.call,
+    wrongCall: 'function lightkeeperProbe()',
+    overCapGas: over.toString(),
+    accounts,
+    sponsorReads: ['function budgets(address) view returns (uint64 periodStart, uint32 calls, uint128 spent, uint64 lastBlock)'],
+    microPool: false,
+  };
 }

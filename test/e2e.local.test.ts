@@ -112,6 +112,54 @@ describe.skipIf(!enabled)('local end-to-end: deploy, configure, check, prove (dr
     expect(r.steps.every((s) => s.skipped)).toBe(true);
   });
 
+  it('reports progress as it goes: the guard address is known before funding finishes', async () => {
+    const snaps: { guard?: string; steps: number }[] = [];
+    const r = await deployGuard(req, DEPLOYER, { ...plan, guard }, { onProgress: (p) => snaps.push({ guard: p.guard, steps: p.steps.length }) });
+    expect(snaps.length).toBeGreaterThan(0);
+    expect(snaps.every((s) => s.guard === guard)).toBe(true);
+    expect(snaps.at(-1)!.steps).toBe(r.steps.length);
+  });
+
+  it('refuses when an account that must have no role is allowlisted on-chain (resume)', async () => {
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const w = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    const pub = createPublicClient({ transport: http(RPC) });
+    const g = parseAbi(['function setAllowlisted(address,bool)']);
+    await pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: guard, abi: g, functionName: 'setAllowlisted', args: [ADDR.C, true] }) });
+    try {
+      await expect(deployGuard(req, DEPLOYER, { ...plan, guard, noRole: [ADDR.C] })).rejects.toThrow(/must have no role/);
+    } finally {
+      await pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: guard, abi: g, functionName: 'setAllowlisted', args: [ADDR.C, false] }) });
+    }
+    const r = await deployGuard(req, DEPLOYER, { ...plan, guard, noRole: [ADDR.C] });
+    expect(r.steps.every((s) => s.skipped)).toBe(true);
+  });
+
+  it('validates the call, gas cap and app before sending anything', async () => {
+    let sends = 0;
+    const counting = (m: string, p: unknown[]) => (m === 'eth_sendRawTransaction' && sends++, req(m, p));
+    await expect(deployGuard(counting, DEPLOYER, { ...plan, call: 'not a signature' })).rejects.toThrow();
+    await expect(deployGuard(counting, DEPLOYER, { ...plan, maxGas: 2n ** 64n })).rejects.toThrow(/maxGas/);
+    await expect(deployGuard(counting, DEPLOYER, { ...plan, app: ADDR.C })).rejects.toThrow(/no contract at/);
+    await expect(deployGuard(counting, DEPLOYER, { ...plan, vaultMaxGasPrice: plan.limits.maxFeePerGas + 1n })).rejects.toThrow(/above the guard's fee cap/);
+    expect(sends).toBe(0);
+  });
+
+  it('a send whose response was lost (the node already has the tx) still completes, without a second deploy', async () => {
+    const pub = createPublicClient({ transport: http(RPC) });
+    const from = privateKeyToAccount(DEPLOYER).address;
+    const before = await pub.getTransactionCount({ address: from });
+    const lossy = async (m: string, p: unknown[]) => {
+      const out = await req(m, p);
+      if (m === 'eth_sendRawTransaction') throw Object.assign(new Error('eth_sendRawTransaction: already known'), { code: -32000 });
+      return out;
+    };
+    const r = await deployGuard(lossy, DEPLOYER, { ...plan, fund: 0n });
+    expect(r.steps.filter((s) => s.tx).length).toBe(5); // deploy, rule, A, B, P: one tx each
+    expect(await pub.getTransactionCount({ address: from })).toBe(before + 5);
+    expect(await pub.getCode({ address: r.guard })).not.toBe('0x');
+  });
+
   it('refuses to deploy to an unexpected chain', async () => {
     await expect(deployGuard(req, DEPLOYER, plan, { expectedChainId: 1n })).rejects.toThrow(/expected 1/);
   });

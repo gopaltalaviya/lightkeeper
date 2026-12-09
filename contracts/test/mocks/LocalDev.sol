@@ -20,6 +20,20 @@ contract MockRegistry {
     function setMaxGasPrice(uint256 p) external {
         maxGasPriceOf[msg.sender] = p;
     }
+
+    /// Moves locked funds to a pending withdrawal (the real registry adds a delay before claim).
+    function withdraw(uint256 amount) external {
+        require(lockedBalanceOf[msg.sender] >= amount, "insufficient locked");
+        lockedBalanceOf[msg.sender] -= amount;
+        withdrawalOf[msg.sender] += amount;
+    }
+
+    function claim() external {
+        uint256 amount = withdrawalOf[msg.sender];
+        withdrawalOf[msg.sender] = 0;
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok, "claim transfer failed");
+    }
 }
 
 /// @dev Demo app for local integration tests: bump(0) reverts, like the challenge reference app.

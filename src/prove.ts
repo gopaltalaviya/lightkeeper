@@ -7,7 +7,7 @@
  *   - `execute` sends each case once and records it; a recorded case is never sent again (resume).
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, toFunctionSelector, type Abi, type Address, type Hex } from 'viem';
+import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, toFunctionSelector, type Abi, type AbiFunction, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { reconcile, renderMarkdown } from './attribute.ts';
 import { broadcast, buildTx, sizedPreflight, waitReceipt, type Receipt, type TxSpec } from './flow.ts';
@@ -123,6 +123,8 @@ export interface CaseResult {
   willPayError?: string;
   /** Sponsor reads (quota getters) for the sender at blocks N-1 and N around the mined tx. */
   quota?: Record<string, { before: string; after: string }>;
+  /** For a case that must use quota (the app-revert case): whether the quota reads show it was charged. */
+  quotaCheck?: string;
 }
 
 export interface Snapshot {
@@ -171,13 +173,8 @@ async function snapshot(req: RawRequest, cfg: ProofConfig, registry: Address): P
     const [balance, nonce] = (await Promise.all([req('eth_getBalance', [address, block]), req('eth_getTransactionCount', [address, block])])) as string[];
     const reads: Record<string, string> = {};
     for (const sig of cfg.sponsorReads ?? []) {
-      const abi = parseAbi([sig]) as Abi;
-      const fn = (abi[0] as { name: string }).name;
-      try {
-        reads[fn] = BigInt((await req('eth_call', [{ to: cfg.sponsor, data: encodeFunctionData({ abi, functionName: fn, args: [address] }) }, block])) as string).toString();
-      } catch (e) {
-        reads[fn] = `error: ${(e as Error).message}`;
-      }
+      const r = await sponsorRead(req, cfg.sponsor, sig, address, block);
+      reads[r.name] = r.value;
     }
     accounts[who] = { address, balance: BigInt(balance).toString(), nonce: BigInt(nonce).toString(), reads };
   }
@@ -248,6 +245,17 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
     r.pass = want === 'mined' ? r.outcome === 'success' || r.outcome === 'reverted' : r.outcome === want;
     // a rejection first seen on resume (e.g. "nonce too low") proves nothing about the policy
     if (r.nodeError?.startsWith('on resume')) r.pass = false;
+    // The reverted app call must still use quota: the vault pays for it, so if the policy's budget did not
+    // move, any sender could drain the vault with calls that revert. Judged from the reads at N-1 and N.
+    if (r.id === 'a-app-revert' && r.outcome === 'reverted') {
+      const reads = Object.entries(r.quota ?? {}).filter(([, v]) => !v.before.startsWith('error') && !v.after.startsWith('error'));
+      if (!reads.length) r.quotaCheck = 'quota not checked: configure sponsorReads with a quota getter';
+      else if (reads.some(([, v]) => v.before !== v.after)) r.quotaCheck = 'quota charged despite the app revert';
+      else {
+        r.quotaCheck = `quota unchanged (${reads.map(([k]) => k).join(', ')}): the vault paid but no quota was used`;
+        r.pass = false;
+      }
+    }
   }
   const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && r.outcome !== undefined);
   if (race.length && race.some((r) => ids.has(r.id))) {
@@ -256,7 +264,7 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
   }
   for (const r of state.results) {
     if (ids.has(r.id) && r.executed && r.outcome !== undefined) {
-      log(`${r.id}: ${r.outcome}${r.nodeError ? ` (${r.nodeError})` : ''} -> ${r.pass ? 'as expected' : `EXPECTED ${r.expect}`}`);
+      log(`${r.id}: ${r.outcome}${r.nodeError ? ` (${r.nodeError})` : ''}${r.quotaCheck ? ` [${r.quotaCheck}]` : ''} -> ${r.pass ? 'as expected' : `EXPECTED ${r.expect}${r.quotaCheck?.startsWith('quota unchanged') ? ' with quota charged' : ''}`}`);
     }
   }
 }
@@ -283,21 +291,32 @@ export function predictionMismatch(c: CaseDef, checks: { id: string; status: str
   return undefined;
 }
 
+/**
+ * Calls a sponsor view `sig(address)` at `block` and renders the result: one value as its number, several
+ * as "name=value" pairs (e.g. GuardedSponsor.budgets). A failure is recorded, never thrown.
+ */
+async function sponsorRead(req: RawRequest, sponsor: Address, sig: string, who: Address, block: string) {
+  const abi = parseAbi([sig]) as Abi;
+  const fn = abi[0] as AbiFunction;
+  try {
+    const raw = (await req('eth_call', [{ to: sponsor, data: encodeFunctionData({ abi, functionName: fn.name, args: [who] }) }, block])) as Hex;
+    const out = decodeFunctionResult({ abi, functionName: fn.name, data: raw }) as unknown;
+    const vals = fn.outputs.length > 1 ? (out as readonly unknown[]) : [out];
+    const show = (v: unknown) => (typeof v === 'boolean' || typeof v === 'string' ? String(v) : BigInt(v as bigint).toString());
+    if (vals.length === 1) return { name: fn.name, value: show(vals[0]) };
+    return { name: fn.name, value: fn.outputs.map((o, i) => `${o.name || i}=${show(vals[i])}`).join(' ') };
+  } catch (e) {
+    return { name: fn.name, value: `error: ${(e as Error).message.split('\n')[0]}` };
+  }
+}
+
 async function quotaAround(req: RawRequest, cfg: ProofConfig, sender: Address, block: bigint) {
   if (!cfg.sponsorReads?.length) return undefined;
   const out: Record<string, { before: string; after: string }> = {};
   for (const sig of cfg.sponsorReads) {
-    const abi = parseAbi([sig]) as Abi;
-    const fn = (abi[0] as { name: string }).name;
-    const data = encodeFunctionData({ abi, functionName: fn, args: [sender] });
-    const at = async (b: bigint) => {
-      try {
-        return BigInt((await req('eth_call', [{ to: cfg.sponsor, data }, `0x${b.toString(16)}`])) as string).toString();
-      } catch (e) {
-        return `error: ${(e as Error).message}`;
-      }
-    };
-    out[fn] = { before: await at(block - 1n), after: await at(block) };
+    const at = async (b: bigint) => (await sponsorRead(req, cfg.sponsor, sig, sender, `0x${b.toString(16)}`)).value;
+    const name = (parseAbi([sig])[0] as { name: string }).name;
+    out[name] = { before: await at(block - 1n), after: await at(block) };
   }
   return out;
 }
@@ -530,7 +549,7 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
     const d = defs.get(r.id);
     const mined = r.outcome === 'success' || r.outcome === 'reverted';
     const why = mined
-      ? `gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}`
+      ? `gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}${r.quotaCheck ? `; ${r.quotaCheck}` : ''}`
       : (r.nodeError ?? r.blocked ?? r.preflight.find((p) => p.status === 'fail')?.detail ?? '');
     const verdict = r.blocked && !r.executed
       ? 'blocked (not sent)'
@@ -541,7 +560,7 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
           : `${r.outcome} ${r.pass ? '✅' : '❌'}`;
     const quota = r.quota ? Object.entries(r.quota).map(([k, v]) => `${k}: ${v.before} → ${v.after}`).join('; ') : '—';
     const tx = r.outcome === 'rejected' ? 'not admitted' : r.executed ? link(r.hash) : '—';
-    out.push(`| ${d?.title ?? r.id} | ${d?.boundary ?? ''} | ${r.who} | ${r.expect} | ${verdict} | ${tx} | ${cell(why)} | ${cell(quota)} |`);
+    out.push(`| ${d?.title ?? r.id} (\`${r.id}\`) | ${d?.boundary ?? ''} | ${r.who} | ${r.expect} | ${verdict} | ${tx} | ${cell(why)} | ${cell(quota)} |`);
   }
   out.push('');
 

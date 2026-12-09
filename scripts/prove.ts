@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import type { Address, Hex } from 'viem';
 import { renderProof, runProof, type ProofConfig } from '../src/prove.ts';
-import { httpRequest } from '../src/rpc.ts';
+import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
   options: {
@@ -38,7 +38,14 @@ try {
   process.exit(1);
 }
 
-const req = httpRequest(rpc, { timeoutMs: 20_000 });
+let limit;
+try {
+  limit = parseRateLimit(process.env.LK_RPC_LIMIT ?? '450/300');
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
+const req = httpRequest(rpc, { timeoutMs: 20_000, limit });
 const id = BigInt((await req('eth_chainId', [])) as string);
 if (id !== expectedChain) {
   console.error(`the RPC is on chain id ${id}, expected ${expectedChain}; refusing to run`);

@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "lk": "tsx src/cli.ts",
     "prove": "tsx scripts/prove.ts",
-    "deploy": "tsx scripts/deploy-guard.ts"
+    "deploy": "tsx scripts/deploy-guard.ts",
+    "ui": "tsx scripts/ui.ts"
   },
   "dependencies": {
     "viem": "2.58.4"

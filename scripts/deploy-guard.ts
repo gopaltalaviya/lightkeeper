@@ -1,16 +1,23 @@
 /**
- * npm run deploy -- --app <addr> --call "function store(uint256 x)" [--allow a,b] [--max-gas 200000]
+ * npm run deploy -- --app <addr|example> --call "function store(uint256 x)" [--allow a,b] [--max-gas 200000]
  *                   [--max-fee 1000000000] [--vault-max-gas-price <wei>] [--fund <wei>] [--guard <addr>]
  *                   [--voucher-signer <addr>] [--out deployment.json]
+ *                   [--accounts A,B,C --proof-config proof.config.json]
+ *
+ * --app example deploys the StoreApp example (store(uint256), reverts on 0) and uses its store call.
+ * --accounts A,B,C allowlists A and B (C gets no role) and, with --proof-config, writes the boundary-proof
+ * config for this sponsor (refusing to overwrite an existing file).
  *
  * Deploys and configures a GuardedSponsor with LK_DEPLOYER_KEY (environment only). Re-run with
- * --guard <addr> to resume: steps already on-chain are skipped. Writes the addresses and tx hashes to --out.
+ * --guard <addr> to resume: steps already on-chain are skipped. Writes the addresses and tx hashes to --out
+ * after every step ("complete": false until the last one), so a failed run always leaves its resume point.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isAddress, type Address, type Hex } from 'viem';
-import { defaultLimits, deployGuard } from '../src/deploy.ts';
-import { httpRequest } from '../src/rpc.ts';
+import { defaultLimits, deployGuard, proofConfigFor, type DeployPlan } from '../src/deploy.ts';
+import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
   options: {
@@ -24,6 +31,8 @@ const { values: o } = parseArgs({
     guard: { type: 'string' },
     'voucher-signer': { type: 'string' },
     out: { type: 'string', default: 'deployment.json' },
+    accounts: { type: 'string' },
+    'proof-config': { type: 'string' },
   },
   strict: true,
 });
@@ -37,31 +46,50 @@ const addr = (s: string | undefined, what: string) => (s && isAddress(s) ? (s as
 
 const key = process.env.LK_DEPLOYER_KEY as Hex | undefined;
 if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) fail('LK_DEPLOYER_KEY is not set (or malformed); export it in your shell');
-if (!o.call) fail('--call is required, e.g. --call "function store(uint256 x)"');
+const example = o.app === 'example';
+if (example && o.call && o.call !== 'function store(uint256 x)') fail('--app example only has "function store(uint256 x)"');
+if (example && o.guard) fail('--app example deploys a new app: on resume (--guard), pass the app address from the first run');
+const call = o.call ?? (example ? 'function store(uint256 x)' : fail('--call is required, e.g. --call "function store(uint256 x)"'));
+const roles = o.accounts ? o.accounts.split(',').map((a) => addr(a.trim(), '--accounts')) : undefined;
+if (roles && roles.length !== 3) fail('--accounts takes exactly three addresses: A,B,C');
+if (o['proof-config'] && !roles) fail('--proof-config needs --accounts A,B,C');
+if (o['proof-config'] && existsSync(o['proof-config'])) fail(`${o['proof-config']} already exists; remove it or choose another path`);
+if (o['proof-config'] && resolve(o['proof-config']) === resolve(o.out!)) fail('--out and --proof-config must be different files');
+if (roles && o.allow) fail('--allow cannot be combined with --accounts: --accounts A,B,C allowlists exactly A and B');
+if (!o.guard && existsSync(o.out!)) fail(`${o.out} already exists (an earlier deployment's record): resume it with --guard <addr>, or choose another --out`);
+if (!existsSync(dirname(resolve(o.out!)))) fail(`the folder for --out ${o.out} does not exist`);
 
 const maxGas = whole(o['max-gas']!, '--max-gas');
 const maxFee = whole(o['max-fee']!, '--max-fee');
 const env = process.env;
+const plan: DeployPlan = {
+  registry: addr(env.LK_REGISTRY ?? '0x6971878d08a820dcd2ac83a879752788ade4f6c5', 'LK_REGISTRY'),
+  guard: o.guard ? addr(o.guard, '--guard') : undefined,
+  app: example ? 'example' : addr(o.app, '--app'),
+  call,
+  maxGas,
+  allow: roles ? [roles[0], roles[1]] : o.allow ? o.allow.split(',').map((a) => addr(a.trim(), '--allow')) : [],
+  limits: defaultLimits(maxGas, maxFee),
+  vaultMaxGasPrice: o['vault-max-gas-price'] ? whole(o['vault-max-gas-price'], '--vault-max-gas-price') : maxFee,
+  fund: whole(o.fund!, '--fund'),
+  voucherSigner: o['voucher-signer'] ? addr(o['voucher-signer'], '--voucher-signer') : undefined,
+  noRole: roles ? [roles[2]] : undefined,
+};
+if (roles && plan.allow.some((a) => a.toLowerCase() === roles[2].toLowerCase())) fail('C must not be allowlisted: it is the zero-quota account');
+const save = (r: object) => writeFileSync(o.out!, JSON.stringify(r, null, 2) + '\n');
 try {
   const r = await deployGuard(
-    httpRequest(env.LK_RPC ?? 'https://atlantic.dplabs-internal.com', { timeoutMs: 30_000 }),
+    httpRequest(env.LK_RPC ?? 'https://atlantic.dplabs-internal.com', { timeoutMs: 30_000, limit: parseRateLimit(env.LK_RPC_LIMIT ?? '450/300') }),
     key!,
-    {
-      registry: addr(env.LK_REGISTRY ?? '0x6971878d08a820dcd2ac83a879752788ade4f6c5', 'LK_REGISTRY'),
-      guard: o.guard ? addr(o.guard, '--guard') : undefined,
-      app: addr(o.app, '--app'),
-      call: o.call!,
-      maxGas,
-      allow: o.allow ? o.allow.split(',').map((a) => addr(a.trim(), '--allow')) : [],
-      limits: defaultLimits(maxGas, maxFee),
-      vaultMaxGasPrice: o['vault-max-gas-price'] ? whole(o['vault-max-gas-price'], '--vault-max-gas-price') : maxFee,
-      fund: whole(o.fund!, '--fund'),
-      voucherSigner: o['voucher-signer'] ? addr(o['voucher-signer'], '--voucher-signer') : undefined,
-    },
-    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689') },
+    plan,
+    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689'), onProgress: (p) => save({ ...p, complete: false }) },
   );
-  writeFileSync(o.out!, JSON.stringify(r, null, 2) + '\n');
-  console.log(`guard ${r.guard} (owner ${r.owner}); details in ${o.out}`);
+  save({ ...r, complete: true });
+  console.log(`guard ${r.guard} (owner ${r.owner}), app ${r.app}; details in ${o.out}`);
+  if (o['proof-config'] && roles) {
+    writeFileSync(o['proof-config'], JSON.stringify(proofConfigFor(r, plan, { A: roles[0], B: roles[1], C: roles[2] }), null, 2) + '\n', { flag: 'wx' });
+    console.log(`proof config for this sponsor written to ${o['proof-config']} (A, B allowlisted; C has no role)`);
+  }
 } catch (e) {
   fail((e as Error).message);
 }

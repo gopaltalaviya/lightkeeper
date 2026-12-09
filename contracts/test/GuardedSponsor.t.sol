@@ -686,8 +686,8 @@ contract GuardedSponsorTest is TestBase {
         MockRegistry reg = guardOnMockRegistry();
         assertEq(reg.maxGasPriceOf(address(sponsor)), 0, "a new vault starts at P = 0");
         vm.prank(owner);
-        sponsor.setRegistryMaxGasPrice(20 gwei);
-        assertEq(reg.maxGasPriceOf(address(sponsor)), 20 gwei, "P set on the guard's own vault");
+        sponsor.setRegistryMaxGasPrice(MAX_FEE);
+        assertEq(reg.maxGasPriceOf(address(sponsor)), MAX_FEE, "P set on the guard's own vault");
     }
 
     function test_onlyAdminSetsVaultMaxGasPrice() public {
@@ -705,5 +705,77 @@ contract GuardedSponsorTest is TestBase {
         sponsor.adminExec(op, dl, s);
         assertEq(reg.maxGasPriceOf(address(sponsor)), 7 gwei, "PQ admin can set P");
     }
-}
 
+    function test_vaultMaxGasPriceCannotExceedFeeCap() public {
+        MockRegistry reg = guardOnMockRegistry();
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.GasPriceAboveFeeCap.selector, uint256(MAX_FEE) + 1, MAX_FEE));
+        sponsor.setRegistryMaxGasPrice(uint256(MAX_FEE) + 1);
+        vm.prank(owner);
+        sponsor.setRegistryMaxGasPrice(0); // P = 0 is a valid stop: the node admits nothing
+        assertEq(reg.maxGasPriceOf(address(sponsor)), 0, "P can be set to 0");
+    }
+
+    event Funded(address indexed from, uint256 amount);
+    event WithdrawRequested(uint256 amount);
+    event WithdrawClaimed(address indexed to, uint256 amount);
+
+    function test_fundLocksAndEmits() public {
+        MockRegistry reg = guardOnMockRegistry();
+        vm.deal(A, 2 ether);
+        vm.expectEmit(true, false, false, true, address(sponsor));
+        emit Funded(A, 1 ether);
+        vm.prank(A);
+        sponsor.fund{value: 1 ether}();
+        assertEq(reg.lockedBalanceOf(address(sponsor)), 1 ether, "locked in the guard's vault");
+        assertEq(address(sponsor).balance, 0, "nothing left on the guard itself");
+    }
+
+    function test_withdrawRoundTripPaysTheNamedRecipient() public {
+        MockRegistry reg = guardOnMockRegistry();
+        vm.deal(address(this), 1 ether);
+        sponsor.fund{value: 1 ether}();
+        vm.expectEmit(false, false, false, true, address(sponsor));
+        emit WithdrawRequested(0.4 ether);
+        vm.prank(owner);
+        sponsor.requestWithdraw(0.4 ether);
+        assertEq(reg.lockedBalanceOf(address(sponsor)), 0.6 ether, "locked reduced");
+        assertEq(reg.withdrawalOf(address(sponsor)), 0.4 ether, "pending withdrawal");
+        address payable to = payable(address(0xBEEF));
+        vm.expectEmit(true, false, false, true, address(sponsor));
+        emit WithdrawClaimed(to, 0.4 ether);
+        vm.prank(owner);
+        sponsor.claimWithdraw(to);
+        assertEq(to.balance, 0.4 ether, "recipient paid exactly the claimed amount");
+        assertEq(address(sponsor).balance, 0, "guard keeps nothing");
+    }
+
+    function test_onlyAdminMovesVaultFunds() public {
+        guardOnMockRegistry();
+        vm.deal(address(this), 1 ether);
+        sponsor.fund{value: 1 ether}();
+        vm.startPrank(A);
+        vm.expectRevert(GuardedSponsor.OnlyAdmin.selector);
+        sponsor.requestWithdraw(1);
+        vm.expectRevert(GuardedSponsor.OnlyAdmin.selector);
+        sponsor.claimWithdraw(payable(A));
+        vm.stopPrank();
+        vm.prank(owner);
+        vm.expectRevert(bytes("zero recipient"));
+        sponsor.claimWithdraw(payable(address(0)));
+    }
+
+    function test_pqAdminWithdrawsToTheSignedRecipient() public {
+        MockRegistry reg = guardOnMockRegistry();
+        vm.deal(address(this), 1 ether);
+        sponsor.fund{value: 1 ether}();
+        uint64 dl = soon();
+        bytes memory op1 = abi.encodeCall(GuardedSponsor.requestWithdraw, (1 ether));
+        sponsor.adminExec(op1, dl, adminSig(op1, 0, dl));
+        address payable to = payable(address(0xCAFE));
+        bytes memory op2 = abi.encodeCall(GuardedSponsor.claimWithdraw, (to));
+        sponsor.adminExec(op2, dl, adminSig(op2, 1, dl));
+        assertEq(to.balance, 1 ether, "paid to the recipient inside the signed op");
+        assertEq(reg.lockedBalanceOf(address(sponsor)), 0, "vault emptied");
+    }
+}

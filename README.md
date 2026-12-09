@@ -75,6 +75,26 @@ The verdicts are `match`, `shortfall`, `vault-write-in-block` (a deposit or with
 
 `lk monitor <sponsor...>` reports the locked balance, any pending withdrawal, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
 
+### Console
+
+```sh
+npm run ui        # http://127.0.0.1:4646
+```
+
+A read-only web console for the same data:
+
+- **Live workflow:** an animated walk of one sponsored call through the five gates (sign, admit, `willPay`, app call, settlement), for a valid call, C spoofing A, a gas limit over the cap, and a reverting app call. It shows where each one stops and who pays.
+- **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway, the GuardedSponsor policy and pool use, and each account's role and quota for the current period.
+- **Boundary proof:** every case of `npm run prove` with its verdict, transaction, block, gas, quota change and preflight checks. It loads `proof-state.json` from the checkout, or a file you drop on it.
+
+The page has no dependencies and loads nothing from other sites. Its server listens on 127.0.0.1 only and serves `web/` and the two proof files (only if they are JSON). It relays a fixed list of read methods to `LK_RPC`, so no key is ever involved. It also defends against websites you visit while it runs:
+
+- Requests that name another Host are refused (DNS rebinding), and so are cross-origin and non-JSON POSTs.
+- Each relayed call's parameters are shape-checked: no state overrides, no extra fields, and log ranges are bounded.
+- Request and response sizes are capped, the page is served with a strict Content-Security-Policy, and the RPC URL, which may carry an API key, never appears in a response.
+
+Use `--config`, `--state` and `--port` to point it elsewhere.
+
 ## GuardedSponsor
 
 Deploy it with Foundry, then fund it through `fund()`, which locks the deposit in the SponsorRegistry:
@@ -109,14 +129,16 @@ The script makes six steps, and each one is a separate transaction:
 1. deploy;
 2. `setRule`;
 3. `setAllowlisted` for each sender;
-4. `setRegistryMaxGasPrice`;
-5. `fund`;
-6. optionally, `setVoucherSigner`.
+4. optionally, `setVoucherSigner`;
+5. `setRegistryMaxGasPrice`;
+6. `fund`.
 
-It records every hash in `deployment.json`.
+The call signature, gas cap and app address are checked before anything is sent. After every step the script writes the addresses and hashes so far to `deployment.json` (`"complete": false` until the last step), so a failed run always leaves its resume point. It will not overwrite an earlier record unless you are resuming it.
 
-- **To resume:** re-run with `--guard <address>`. Steps already on-chain are skipped.
+- **To resume:** re-run with `--guard <address>`. Steps already on-chain are skipped. If a send's response is lost but the node has the transaction, the step completes instead of failing.
+- **Roles:** with `--accounts A,B,C`, only A and B are allowlisted, and the script fails if C is allowlisted on-chain, also on resume. `--allow` cannot be combined with `--accounts`.
 - **Order matters:** a new vault's `max_gasprice` (P) is 0, and the node admits a sponsored transaction only when `max_fee_per_gas <= P`. So P is set before anything can be sponsored, and preflight checks it (`vault-gasprice`).
+- **Gas cap:** `willPay` runs inside the transaction, and its gas comes out of the transaction's gas limit, which the rule's `--max-gas` caps. Set the cap to at least the app call plus `willPay`, or every sponsored call runs out of gas and is still charged. The default of 200000 covers a simple storage write. Preflight's `gas` check measures the exact amount.
 - **Chain check:** the script refuses to run unless the RPC's chain id is `LK_CHAIN_ID` (default 688689).
 
 `npm test` also runs the whole flow on a local anvil chain, from deploy and configure through `lk doctor`, `lk monitor` and `lk preflight` to a dry-run boundary proof. This covers everything except the 0x53 broadcast itself, which anvil cannot execute.
@@ -164,8 +186,20 @@ This gas comes out of the transaction's gasLimit, and `lk preflight` adds it aut
 | Inflating gas or fees to drain the vault | Gas cap, fee and tip caps, per-sender and pool budgets per period, cooldown | forge limit tests |
 | A one-time WOTS+ key signs twice | On-chain `leafUsed`, plus the off-chain keystore reserving before signing | `WotsVerifier` tests, `keystore.test.ts` |
 | A compromised or lost owner key | `setPaused`, `setBlocked`, revocation, a WOTS admin tree with deadline-bound ops | forge admin tests |
-| An unsafe configuration | `setLimits` validation; `BadAdminRoot`; zero-address checks | forge config tests |
+| An unsafe configuration | `setLimits` validation; the vault max gas price may not exceed the fee cap (`GasPriceAboveFeeCap`, also refused by `deploy` before anything is sent); `BadAdminRoot`; zero-address checks | forge config tests, `e2e.local.test.ts` |
+| Vault funds moved by someone else | `requestWithdraw` and `claimWithdraw` are admin-only, and the claim pays only the recipient named by the admin (or inside the signed admin op); `Funded`, `WithdrawRequested` and `WithdrawClaimed` events for monitoring | forge vault tests |
 | A send that silently doubles after a timeout | The hash is printed before the broadcast; a failed send is checked by hash before it is reported | `flow.test.ts` |
+
+### Known limits
+
+These come from an independent review of the contract. They are design trade-offs, not open bugs:
+
+- **Budgets are charged at the worst case** (`gasLimit × maxFeePerGas`). A sender can use up its own per-period wei budget with cheap calls sent at a high gas limit. Keep `maxWeiPerPeriod` well below `poolWeiPerPeriod` so one sender cannot block the others. The defaults give each sender a fifth of the pool, which suits the three proof accounts; with more senders, lower it.
+- **Periods are fixed windows.** Across a period boundary, a sender or the pool can spend up to twice the cap within a short time. Size the caps with that in mind.
+- **A WOTS+ signature that reaches the chain in a reverted transaction** (an expired admin op, or a voucher refused by a budget) leaves the leaf unused on-chain. The keystore never issues a leaf twice, so a leaf is never signed again; do not hand-sign leaves outside it. `burnLeaf` retires one explicitly.
+- **After `renounceToPostQuantum`, the admin tree is the only admin.** A wrong root, seed or height passed to `setAdminRoot`, or a used-up tree, cannot be undone. Test a new tree with a harmless op (for example `setPaused(false)`) before relying on it, and rotate well before the keys run out.
+- **`revokeSession` ends a session, but an unused session voucher could open it again.** To stop a sender for good, also call `revokeVoucher` or `setBlocked`.
+- **Budgets persist when the app call reverts**, because they are charged in `willPay`. The proof run checks this on Atlantic: it reads `budgets()` at blocks N-1 and N around the case where A's app call reverts, and fails that case if the quota did not move.
 
 ## Boundary verification
 
@@ -208,13 +242,35 @@ Each case is sent **once**. Its result is recorded in `proof-state.json`, so a r
 - the transaction hashes and the node's response for each case;
 - the per-block fee-attribution tables.
 
+Each row names its case id, so a single case can be re-run with `--only <id>`.
+
+### Running the proof against your own sponsor
+
+The proof can also run against a self-deployed GuardedSponsor that has equivalent test roles. One command deploys the example app (`store(uint256)`, which reverts on 0) and the sponsor. It gives A and B the role, gives C none, and writes the proof config:
+
+```sh
+npm run deploy -- --app example --accounts 0xA...,0xB...,0xC... \
+  --proof-config proof.config.json --fund 1000000000000000000
+npm run prove                                    # dry run first
+```
+
+The proof's quota column then reads `budgets(address)` from the sponsor: calls and wei spent in the current period.
+
+### RPC rate limits
+
+A full proof run makes a few hundred RPC requests. `lk`, `deploy` and `prove` therefore throttle themselves to `LK_RPC_LIMIT`, which defaults to 450 requests per 300 seconds. Set it to `off` or another value, for example `LK_RPC_LIMIT=1000/60` for a dedicated endpoint.
+
+Rate-limit replies are retried, whether they arrive as HTTP 429 or as a JSON-RPC rate-limit error, and the server's `Retry-After` is honoured. Re-sending a signed transaction is safe because it is the same bytes. If the throttle has to pause between the two transactions of a race, they may land in different blocks. The "at most one approved" rule still holds, but use a dedicated `LK_RPC` for the race.
+
 ## Layout
 
 ```
-src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  voucher.ts  flow.ts  prove.ts  cli.ts
+src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  rpc.ts  cli.ts  ui-server.ts
 src/pq/     wots.ts (WOTS+ signer and Merkle tree)  keystore.ts (one-time key state)
-contracts/  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  test/
-scripts/    prove.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
+contracts/  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
+scripts/    prove.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
+web/        index.html (the console: one self-contained page)
+test/       unit and property tests; *.anvil / e2e.*.local: full flows on a local anvil chain
 ```
 
 ## License

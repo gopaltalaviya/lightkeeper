@@ -15,7 +15,7 @@ import { checkSponsor, type Health } from './monitor.ts';
 import type { PreflightReport } from './preflight.ts';
 import { broadcast, buildTx as flowBuildTx, sizedPreflight as flowSized, waitReceipt } from './flow.ts';
 import { WotsKeystore } from './pq/keystore.ts';
-import { httpRequest, rpcClient, type RawRequest } from './rpc.ts';
+import { httpRequest, parseRateLimit, rpcClient, type RawRequest } from './rpc.ts';
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from './tx.ts';
 import { buildEcdsaPayerData, voucherDigest, type GuardDomain, type Voucher } from './voucher.ts';
 
@@ -409,7 +409,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     const rpcUrl = o.rpc ?? deps.env.LK_RPC ?? ATLANTIC.rpc;
     const c: Ctx = {
       deps,
-      req: deps.request ?? httpRequest(rpcUrl),
+      req: deps.request ?? httpRequest(rpcUrl, { limit: parseRateLimit(deps.env.LK_RPC_LIMIT ?? '450/300') }),
       o: o as Opts,
       registry: address(o.registry ?? deps.env.LK_REGISTRY ?? ATLANTIC.registry, 'registry'),
       expectedChain: BigInt(deps.env.LK_CHAIN_ID ?? ATLANTIC.chainId),

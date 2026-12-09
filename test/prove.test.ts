@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { encodeFunctionData, keccak256, parseAbi, toHex, type Address, type Hex } from 'viem';
+import { encodeFunctionData, keccak256, parseAbi, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { cases, loadState, renderProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
 
@@ -351,10 +351,65 @@ describe('proof runner', () => {
       await expect(runProof(cfg(), deps(c.req, {}), { execute: false, statePath, only: ['b-contrl'] })).rejects.toThrow(/unknown case/);
     });
 
+    it('decodes a quota getter that returns several values (e.g. GuardedSponsor.budgets) instead of one huge number', async () => {
+      const c = chain();
+      const sig = 'function budgets(address) view returns (uint64 periodStart, uint32 calls, uint128 spent, uint64 lastBlock)';
+      const sel = toFunctionSelector(sig);
+      const word = (n: bigint) => n.toString(16).padStart(64, '0');
+      const req: ProveDeps['req'] = async (m, p) => {
+        const q = (p as { to?: string; data?: string }[])[0];
+        if (m === 'eth_call' && q?.data?.startsWith(sel)) return `0x${word(1700000000n)}${word(2n)}${word(3000n)}${word(42n)}`;
+        return c.req(m, p);
+      };
+      const s = await runProof(cfg({ sponsorReads: [sig] }), deps(req), { execute: true, statePath, only: ['a-valid'] });
+      expect(s.results[0].quota).toEqual({ budgets: { before: 'periodStart=1700000000 calls=2 spent=3000 lastBlock=42', after: 'periodStart=1700000000 calls=2 spent=3000 lastBlock=42' } });
+      expect(s.initial?.accounts.A.reads.budgets).toBe('periodStart=1700000000 calls=2 spent=3000 lastBlock=42');
+    });
+
     it('records quota reads at N-1 and N around each mined case', async () => {
       const c = chain();
       const s = await runProof(cfg({ sponsorReads: ['function quotaOf(address) view returns (uint256)'] }), deps(c.req), { execute: true, statePath, only: ['a-valid'] });
       expect(s.results[0].quota).toEqual({ quotaOf: { before: '1', after: '1' } });
+    });
+
+    describe('the app-revert case must show the quota was still charged', () => {
+      const sig = 'function budgets(address) view returns (uint64 periodStart, uint32 calls, uint128 spent, uint64 lastBlock)';
+      const sel = toFunctionSelector(sig);
+      const word = (n: bigint) => n.toString(16).padStart(64, '0');
+      const withBudgets = (callsAt: (block: string) => bigint) => {
+        const c = chain(() => '0x0');
+        const req: ProveDeps['req'] = async (m, p) => {
+          const q = p as [{ data?: string }, string];
+          if (m === 'eth_call' && q[0]?.data?.startsWith(sel)) return `0x${word(1700000000n)}${word(callsAt(q[1]))}${word(callsAt(q[1]) * 1000n)}${word(42n)}`;
+          return c.req(m, p);
+        };
+        return req;
+      };
+
+      it('passes when the sender budget grows across the reverted tx (blocks N-1 -> N)', async () => {
+        const req = withBudgets((b) => (b === '0x65' ? 1n : 0n));
+        const s = await runProof(cfg({ sponsorReads: [sig] }), deps(req), { execute: true, statePath, only: ['a-app-revert'] });
+        expect(s.results[0].outcome).toBe('reverted');
+        expect(s.results[0].pass).toBe(true);
+        expect(s.results[0].quotaCheck).toMatch(/charged/);
+      });
+
+      it('FAILS when the budget is unchanged: the vault paid but no quota was used (the guard would be unsafe)', async () => {
+        const req = withBudgets(() => 0n);
+        const s = await runProof(cfg({ sponsorReads: [sig] }), deps(req), { execute: true, statePath, only: ['a-app-revert'] });
+        expect(s.results[0].outcome).toBe('reverted');
+        expect(s.results[0].pass).toBe(false);
+        expect(s.results[0].quotaCheck).toMatch(/unchanged/);
+        const md = await renderProof(cfg({ sponsorReads: [sig] }), s, async () => null, REGISTRY, 'https://e.x');
+        expect(md).toMatch(/quota unchanged/);
+      });
+
+      it('says so, without failing, when no quota getter is configured', async () => {
+        const c = chain(() => '0x0');
+        const s = await runProof(cfg(), deps(c.req), { execute: true, statePath, only: ['a-app-revert'] });
+        expect(s.results[0].pass).toBe(true);
+        expect(s.results[0].quotaCheck).toMatch(/not checked/);
+      });
     });
 
     it('uses a configured spoof payload for the C-spoofs-A case', () => {

@@ -10,23 +10,70 @@ export type RawRequest = (method: string, params: unknown[]) => Promise<unknown>
 
 export interface HttpOptions {
   timeoutMs?: number;
-  /** Retries for rate limits (429), server errors (5xx) and network failures. Default 4. */
+  /** Retries for rate limits (HTTP 429 or a JSON-RPC rate-limit error), 5xx and network failures. Default 6 (~30 s). */
   retries?: number;
+  /** Client-side throttle: at most `max` requests (attempts) per `windowMs`. */
+  limit?: RateLimit;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+export interface RateLimit {
+  max: number;
+  windowMs: number;
+}
+
+/** Parses LK_RPC_LIMIT, "requests/seconds" (e.g. "450/300"); unset or "off" disables the throttle. */
+export function parseRateLimit(v: string | undefined): RateLimit | undefined {
+  if (v === undefined || v === '' || v === 'off') return undefined;
+  const m = /^(\d+)\/(\d+)$/.exec(v);
+  if (!m || Number(m[1]) < 1 || Number(m[2]) < 1) throw new Error(`LK_RPC_LIMIT must look like "450/300" (requests/seconds) or "off", got "${v}"`);
+  return { max: Number(m[1]), windowMs: Number(m[2]) * 1000 };
+}
+
+const MAX_RETRY_AFTER_MS = 60_000;
+const isRateLimitError = (e: { code?: number; message?: string }) =>
+  e.code === -32005 || e.code === 429 || /rate.?limit|request limit|too many requests/i.test(e.message ?? '');
+
+/** Retry-After as seconds or an HTTP date, in ms (capped); undefined when absent or unreadable. */
+function retryAfterMs(res: Response, now: number): number | undefined {
+  const v = res.headers.get('retry-after');
+  if (!v) return undefined;
+  const ms = /^\d+$/.test(v.trim()) ? Number(v) * 1000 : Date.parse(v) - now;
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RETRY_AFTER_MS) : undefined;
 }
 
 /**
- * HTTP JSON-RPC. Transient failures are retried with exponential backoff (0.5 s, 1 s, 2 s, ...).
- * A JSON-RPC error (e.g. a revert) is final and becomes an Error carrying `code` and revert `data`.
+ * HTTP JSON-RPC. Transient failures are retried with exponential backoff (0.5 s, 1 s, 2 s, ...), or longer
+ * when the server's Retry-After asks (capped at 60 s). Re-sending is safe for every method used here,
+ * including eth_sendRawTransaction: the same signed bytes are the same transaction. Any other JSON-RPC
+ * error (e.g. a revert) is final and becomes an Error carrying `code` and revert `data`.
  */
 export function httpRequest(url: string, opts: HttpOptions = {}): RawRequest {
-  const retries = opts.retries ?? 4;
+  const retries = opts.retries ?? 6;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const sent: number[] = []; // attempt times inside the current window (oldest first)
+  const throttle = async () => {
+    const lim = opts.limit;
+    if (!lim) return;
+    for (;;) {
+      const t = now();
+      while (sent.length && sent[0] <= t - lim.windowMs) sent.shift();
+      if (sent.length < lim.max) break;
+      await sleep(sent[0] + lim.windowMs - t);
+    }
+    sent.push(now());
+  };
   let id = 0;
   return async (method, params) => {
     let last = '';
+    let wait: number | undefined;
     for (let attempt = 0; attempt <= retries; attempt++) {
-      if (attempt > 0) await sleep(500 * 2 ** (attempt - 1));
+      const backoff = 500 * 2 ** (attempt - 1);
+      if (attempt > 0) await sleep(wait !== undefined && wait > backoff ? wait : backoff);
+      wait = undefined;
+      await throttle();
       let res: Response;
       try {
         res = await fetch(url, {
@@ -41,10 +88,15 @@ export function httpRequest(url: string, opts: HttpOptions = {}): RawRequest {
       }
       if (res.status === 429 || res.status >= 500) {
         last = `${method}: HTTP ${res.status} from RPC`;
+        wait = retryAfterMs(res, now());
         continue;
       }
       if (!res.ok) throw new Error(`${method}: HTTP ${res.status} from RPC`);
       const body = (await res.json()) as { result?: unknown; error?: { code: number; message: string; data?: unknown } };
+      if (body.error && isRateLimitError(body.error)) {
+        last = `${method}: ${body.error.message} (rate limited)`;
+        continue;
+      }
       if (body.error) throw Object.assign(new Error(`${method}: ${body.error.message}`), { code: body.error.code, data: body.error.data });
       return body.result;
     }
