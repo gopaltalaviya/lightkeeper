@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { bytesToHex, decodeErrorResult, isAddress, isHex, type Address, type Hex } from 'viem';
+import { bytesToHex, decodeErrorResult, isAddress, isHex, type Address, type Hex, formatEther } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { reconcile, renderMarkdown } from './attribute.ts';
 import { guardErrorHelp, guardErrorsAbi } from './guard-abi.ts';
@@ -39,7 +39,7 @@ export interface CliDeps {
 const USAGE = `Usage: lk <command> [options]
 
 Commands
-  doctor                         check RPC, chain id, SponsorRegistry and key environment variables
+  doctor                         check RPC, chain id, SponsorRegistry, and each key's account (activated, funded, A/B/C distinct)
   preflight                      simulate a sponsored tx: every check the protocol and sponsor will apply
   send                           preflight, then sign (LK_SENDER_KEY) and broadcast; refuses on failure
   attribute <txhash...>          who paid each fee: receipts, payer settlement per block, sender balances
@@ -193,27 +193,62 @@ function printReport(c: Ctx, tx: SponsoredTxFields, r: PreflightReport, extra: R
 
 // ---------------------------------------------------------------- commands
 
+/** A loopback RPC (e.g. anvil) is a local test chain, whatever chain id it reports. */
+function isLoopback(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const h = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '::1' || /^127\.\d+\.\d+\.\d+$/.test(h);
+  } catch {
+    return false;
+  }
+}
+
 async function cmdDoctor(c: Ctx, expected: bigint): Promise<number> {
   let fails = 0;
   const line = (ok: boolean | 'info', id: string, msg: string) => {
     if (ok === false) fails++;
     c.deps.print(`${ok === 'info' ? 'INFO' : ok ? 'PASS' : 'FAIL'}  ${id.padEnd(16)} ${msg}`);
   };
+  let rpcOk = false;
   try {
     const id = await chainId(c.req);
-    line(id === expected, 'chain', id === expected ? `chain id ${id} (${ATLANTIC.name})` : `chain id ${id}, expected ${expected}`);
+    const local = isLoopback(c.o.rpc ?? c.deps.env.LK_RPC);
+    const label = local ? 'local chain, not the live testnet' : ATLANTIC.name;
+    line(id === expected, 'chain', id === expected ? `chain id ${id} (${label})` : `chain id ${id}, expected ${expected}`);
     const b = (await c.req('eth_getBlockByNumber', ['latest', false])) as { number: string; baseFeePerGas?: string };
     line(true, 'rpc', `latest block ${BigInt(b.number)}, base fee ${BigInt(b.baseFeePerGas ?? '0x0')} wei`);
     const code = (await c.req('eth_getCode', [c.registry, 'latest'])) as string;
     line(code !== '0x', 'registry', code !== '0x' ? `SponsorRegistry ${c.registry} deployed` : `no contract at ${c.registry}`);
+    rpcOk = true;
   } catch (e) {
     line(false, 'rpc', (e as Error).message);
   }
+  const seen = new Map<string, string>();
   for (const name of ['LK_SENDER_KEY', 'LK_VOUCHER_KEY', 'LK_DEPLOYER_KEY', 'LK_KEY_A', 'LK_KEY_B', 'LK_KEY_C']) {
     const k = c.deps.env[name];
-    if (!k) line('info', name, 'not set');
-    else if (!/^0x[0-9a-fA-F]{64}$/.test(k)) line(false, name, 'malformed (expected 0x + 64 hex characters)');
-    else line(true, name, `set, address ${privateKeyToAccount(k as Hex).address}`);
+    if (!k) { line('info', name, 'not set'); continue; }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(k)) { line(false, name, 'malformed (expected 0x + 64 hex characters)'); continue; }
+    const addr = privateKeyToAccount(k as Hex).address;
+    if (/^LK_KEY_[ABC]$/.test(name)) seen.set(name, addr);
+    // the voucher key only signs off-chain: it needs no balance or activation
+    if (!rpcOk || name === 'LK_VOUCHER_KEY') { line(true, name, `set, address ${addr}`); continue; }
+    try {
+      const bal = BigInt((await c.req('eth_getBalance', [addr, 'latest'])) as string);
+      const nonce = BigInt((await c.req('eth_getTransactionCount', [addr, 'latest'])) as string);
+      const state = `address ${addr}, balance ${formatEther(bal)} PHRS, nonce ${nonce}`;
+      if (bal === 0n && nonce === 0n) line(false, name, `${state}: not activated; the node rejects it (errcode 80004). Send it a little PHRS or one ordinary tx first.`);
+      else if (name === 'LK_DEPLOYER_KEY' && bal === 0n) line(false, name, `${state}: no PHRS to deploy and fund the guard`);
+      else line(true, name, state);
+    } catch (e) {
+      line(false, name, `address ${addr}: could not read its balance (${(e as Error).message.split('\n')[0]})`);
+    }
+  }
+  const names = [...seen.keys()];
+  for (let i = 0; i < names.length; i++) {
+    for (let j = i + 1; j < names.length; j++) {
+      if (seen.get(names[i]) === seen.get(names[j])) line(false, 'accounts', `${names[i]} and ${names[j]} are the same account; A, B and C must differ`);
+    }
   }
   return fails ? 1 : 0;
 }

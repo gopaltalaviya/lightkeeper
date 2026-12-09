@@ -778,4 +778,84 @@ contract GuardedSponsorTest is TestBase {
         assertEq(to.balance, 1 ether, "paid to the recipient inside the signed op");
         assertEq(reg.lockedBalanceOf(address(sponsor)), 0, "vault emptied");
     }
+
+    // ------------------------------------------------------------ edge cases from the contract review
+    function limitsWith(uint32 calls, uint128 senderWei, uint128 poolWei) internal view returns (GuardedSponsor.Limits memory l) {
+        (l.maxFeePerGas, l.maxPriorityFeePerGas, l.periodSeconds,,, l.cooldownBlocks,) = sponsor.limits();
+        l.maxCallsPerPeriod = calls;
+        l.maxWeiPerPeriod = senderWei;
+        l.poolWeiPerPeriod = poolWei;
+    }
+
+    function test_tighterLimitsMidPeriodCountWhatWasAlreadySpent() public {
+        for (uint256 i; i < 3; ++i) pay(A, bumpCtx(A, ""));
+        (,,,, uint128 mw,, uint128 pool) = sponsor.limits();
+        GuardedSponsor.Limits memory l = limitsWith(3, mw, pool); // build first: prank applies to the next call
+        vm.prank(owner);
+        sponsor.setLimits(l);
+        vm.expectRevert(GuardedSponsor.SenderBudgetExceeded.selector);
+        pay(A, bumpCtx(A, ""));
+        for (uint256 i; i < 3; ++i) assertTrue(pay(B, bumpCtx(B, "")), "B has its own 3");
+    }
+
+    function test_poolRejectionDoesNotSpendTheSenderBudget() public {
+        uint128 worst = 100_000 * 2 gwei; // bumpCtx: gasLimit x maxFeePerGas
+        GuardedSponsor.Limits memory l = limitsWith(5, 2 * worst, 2 * worst); // sender cap == pool: one sender can fill it
+        vm.prank(owner);
+        sponsor.setLimits(l);
+        assertTrue(pay(A, bumpCtx(A, "")), "A 1");
+        assertTrue(pay(A, bumpCtx(A, "")), "A 2");
+        vm.expectRevert(GuardedSponsor.PoolBudgetExceeded.selector);
+        pay(B, bumpCtx(B, ""));
+        (, uint32 calls, uint128 spent,) = sponsor.budgets(B);
+        assertEq(calls, 0, "refused tx left B's call count untouched");
+        assertEq(spent, 0, "refused tx left B's wei untouched");
+        vm.warp(block.timestamp + 1 days);
+        assertTrue(pay(B, bumpCtx(B, "")), "the pool refills next period");
+    }
+
+    function test_blockStopsALiveSessionAndUnblockRevivesIt() public {
+        PaymentContext memory open = bumpCtx(C, "");
+        open.payerData = ecdsaPayerData(open, voucher(1, 7), SIGNER_PK); // 3-call session
+        assertTrue(pay(C, open), "open");
+        vm.prank(owner);
+        sponsor.setBlocked(C, true);
+        vm.expectRevert(GuardedSponsor.SenderBlocked.selector);
+        pay(C, bumpCtx(C, ""));
+        vm.prank(owner);
+        sponsor.setBlocked(C, false);
+        assertTrue(pay(C, bumpCtx(C, "")), "unblocking revives the session (README: revoke it as well)");
+        vm.prank(owner);
+        sponsor.revokeSession(C);
+        vm.expectRevert(GuardedSponsor.NotAuthorized.selector);
+        pay(C, bumpCtx(C, ""));
+    }
+
+    function test_sessionOutlivesThePeriodButNotItsOwnExpiry() public {
+        PaymentContext memory open = bumpCtx(C, "");
+        open.payerData = ecdsaPayerData(open, voucher(1, 8), SIGNER_PK); // until now + 1 h
+        assertTrue(pay(C, open), "open");
+        vm.warp(block.timestamp + 3600);
+        assertTrue(pay(C, bumpCtx(C, "")), "valid up to and including sessionUntil");
+        vm.warp(block.timestamp + 1);
+        vm.expectRevert(GuardedSponsor.SessionExhausted.selector);
+        pay(C, bumpCtx(C, ""));
+    }
+
+    function test_revertedAdminOpLeavesItsLeafUnusedUntilBurned() public {
+        bytes memory op = abi.encodeCall(GuardedSponsor.claimWithdraw, (payable(address(0))));
+        uint64 dl = soon();
+        GuardedSponsor.WotsSig memory sig = adminSig(op, 0, dl);
+        vm.expectRevert(bytes("zero recipient"));
+        sponsor.adminExec(op, dl, sig);
+        bytes32 root = admin.root();
+        assertTrue(!sponsor.leafUsed(root, 0), "a reverted op rolls back the leaf (README: Known limits)");
+        vm.prank(owner);
+        sponsor.burnLeaf(root, 0);
+        assertTrue(sponsor.leafUsed(root, 0), "burnLeaf retires the exposed leaf");
+        bytes memory ok = abi.encodeCall(GuardedSponsor.setPaused, (false));
+        GuardedSponsor.WotsSig memory sig2 = adminSig(ok, 0, dl);
+        vm.expectRevert(GuardedSponsor.VoucherReplayed.selector);
+        sponsor.adminExec(ok, dl, sig2);
+    }
 }

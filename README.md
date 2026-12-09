@@ -19,7 +19,7 @@ npm install
 npm test                 # unit tests (plus a local anvil integration test if anvil is installed)
 npm run test:contracts   # forge tests
 
-npm run lk -- doctor     # RPC, chain id, SponsorRegistry, key variables (values never printed)
+npm run lk -- doctor     # RPC, chain id, registry; each key's account: activated, funded, A/B/C distinct (keys never printed)
 npm run lk -- monitor 0x78e4F60a08118F57b63f063bAC296cC38a4adA66
 ```
 

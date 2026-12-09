@@ -24,6 +24,8 @@ interface World {
   sent: string[];
   receipt?: Record<string, string>;
   calls: string[];
+  /** Per-address balance and nonce (lowercase keys); others get 1 ether and nonce 3. */
+  accounts?: Record<string, { balance: bigint; nonce: bigint }>;
 }
 
 function calldataGas(h: string): bigint {
@@ -55,9 +57,9 @@ function deps(w: World, env: Record<string, string> = {}): CliDeps & { out: stri
         case 'eth_getCode':
           return [SPONSOR, '0x6971878d08a820dcd2ac83a879752788ade4f6c5'].includes((p[0] as unknown as string).toLowerCase()) ? '0x6080' : '0x';
         case 'eth_getBalance':
-          return x(10n ** 18n);
+          return x(w.accounts?.[(p[0] as unknown as string).toLowerCase()]?.balance ?? 10n ** 18n);
         case 'eth_getTransactionCount':
-          return '0x3';
+          return x(w.accounts?.[(p[0] as unknown as string).toLowerCase()]?.nonce ?? 3n);
         case 'eth_call': {
           const to = p[0].to.toLowerCase();
           if (to === SPONSOR) {
@@ -116,6 +118,47 @@ describe('lk CLI', () => {
     expect(text).toMatch(/LK_VOUCHER_KEY.*malformed/);
     expect(text).not.toContain(KEY.slice(2));
     expect(await main(['doctor'], deps(world(), { LK_SENDER_KEY: KEY }))).toBe(0);
+  });
+
+  describe('doctor: testnet readiness of the proof accounts', () => {
+    const k = (n: string) => keccak256(toHex(`doctor ${n}`));
+    const a = (key: Hex) => privateKeyToAccount(key).address.toLowerCase();
+    const env = { LK_DEPLOYER_KEY: k('deployer'), LK_KEY_A: k('A'), LK_KEY_B: k('B'), LK_KEY_C: k('C') };
+
+    it('passes and shows balance and nonce for every key when all accounts are ready', async () => {
+      const d = deps(world(), env);
+      expect(await main(['doctor'], d)).toBe(0);
+      const text = d.out.join('\n');
+      expect(text).toMatch(/PASS\s+LK_KEY_C\s.*balance 1 PHRS, nonce 3/);
+      for (const key of Object.values(env)) expect(text).not.toContain(key.slice(2));
+    });
+
+    it('fails on an unactivated account (nonce 0, balance 0): the node would reject it with errcode 80004', async () => {
+      const d = deps(world({ accounts: { [a(env.LK_KEY_C)]: { balance: 0n, nonce: 0n } } }), env);
+      expect(await main(['doctor'], d)).toBe(1);
+      expect(d.out.join('\n')).toMatch(/FAIL\s+LK_KEY_C\s.*not activated.*80004/);
+    });
+
+    it('fails when the deployer has no PHRS to deploy and fund with', async () => {
+      const d = deps(world({ accounts: { [a(env.LK_DEPLOYER_KEY)]: { balance: 0n, nonce: 5n } } }), env);
+      expect(await main(['doctor'], d)).toBe(1);
+      expect(d.out.join('\n')).toMatch(/FAIL\s+LK_DEPLOYER_KEY\s.*no PHRS/);
+    });
+
+    it('never calls a local RPC (anvil) the live testnet, even with the same chain id', async () => {
+      const local = deps(world(), { LK_RPC: 'http://127.0.0.1:18545' });
+      await main(['doctor'], local);
+      expect(local.out.join('\n')).toMatch(/chain id 688689 \(local chain, not the live testnet\)/);
+      const live = deps(world(), { LK_RPC: 'https://rpc.example' });
+      await main(['doctor'], live);
+      expect(live.out.join('\n')).toMatch(/chain id 688689 \(Pharos Atlantic testnet\)/);
+    });
+
+    it('fails when A, B and C are not three different accounts (the proof would compare an account with itself)', async () => {
+      const d = deps(world(), { ...env, LK_KEY_B: env.LK_KEY_A });
+      expect(await main(['doctor'], d)).toBe(1);
+      expect(d.out.join('\n')).toMatch(/FAIL\s+accounts\s.*LK_KEY_A and LK_KEY_B are the same account/);
+    });
   });
 
   it('preflight: sizes gasLimit to body + envelope + willPay with a margin', async () => {
