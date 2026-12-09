@@ -60,10 +60,11 @@ Exit codes:
 | Payer is a contract and implements `willPay` | Otherwise the protocol rejects the transaction. |
 | `willPay` returns true, from the sender, at depth 1 | A rejection is decoded and explained (see `lk explain`). |
 | The payer's vault is funded, with no withdrawal pending | An unfunded or withdrawing vault cannot pay. |
+| `max_fee_per_gas` ≤ the vault's `max_gasprice` (P) | The node admits a sponsored transaction only at or below P, and a new vault starts at P = 0. |
 | The transaction body simulates without reverting | A reverted body is **still charged to the sponsor**. |
 | gasLimit ≥ body + `willPay` gas + envelope overhead | `willPay` gas is deducted from the transaction's own gasLimit. A limit sized only for the body runs out of gas, and the sponsor pays for the failure. |
 
-The water level `W = M·G·P` and the vault's `max_gasprice` are not exposed by the registry interface, so preflight reports them as unverified rather than assuming they are fine.
+The water level `W = M·G·P` is not exposed by the registry interface, so preflight does not verify it. The vault's `max_gasprice` is read from the registry (`maxGasPriceOf`); if that read fails, the check is reported as a warning rather than assumed to be fine.
 
 ### Who paid?
 
