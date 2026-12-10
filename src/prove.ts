@@ -125,6 +125,10 @@ export interface CaseResult {
   quota?: Record<string, { before: string; after: string }>;
   /** For a case that must use quota (the app-revert case): whether the quota reads show it was charged. */
   quotaCheck?: string;
+  /** What the sender's balance lost across the block of a sponsored tx. Set when the sponsor declined: the tx is still included and the sender pays. */
+  senderPaidWei?: string;
+  /** Why the payer of a mined sponsored tx could not be established; such a case always fails. */
+  payerUnclear?: string;
 }
 
 export interface Snapshot {
@@ -228,12 +232,44 @@ async function settleReceipt(deps: ProveDeps, res: CaseResult, rebroadcast = fal
   if (rebroadcast && (await resend(deps, res))) return;
   let rc = (await deps.req('eth_getTransactionReceipt', [res.hash])) as Receipt | null;
   if (!rc) rc = await waitReceipt(deps.req, res.hash!, deps.sleep);
-  res.outcome = !rc ? 'not mined' : rc.status === '0x1' ? 'success' : 'reverted';
-  if (rc) {
-    Object.assign(res, { block: BigInt(rc.blockNumber).toString(), gasUsed: BigInt(rc.gasUsed).toString() });
-    if (rc.transactionIndex !== undefined) res.txIndex = BigInt(rc.transactionIndex).toString();
-    if (cfg) res.quota = await quotaAround(deps.req, cfg, res.sender, BigInt(rc.blockNumber));
+  if (!rc) {
+    res.outcome = 'not mined';
+    return;
   }
+  await recordMined(deps, res, rc, cfg);
+}
+
+/**
+ * Records a mined case. A sponsored tx with status 0 has two very different meanings on Pharos:
+ *  - the sponsor approved and the app call reverted: the sponsor paid, quota was used ("reverted");
+ *  - the sponsor declined in willPay: the tx is still included, and the SENDER pays its gas ("rejected").
+ * They are told apart by who paid: the sender's balance at blocks N-1 and N.
+ */
+async function recordMined(deps: ProveDeps, res: CaseResult, rc: Receipt, cfg?: ProofConfig): Promise<void> {
+  const block = BigInt(rc.blockNumber);
+  Object.assign(res, { block: block.toString(), gasUsed: BigInt(rc.gasUsed).toString() });
+  if (rc.transactionIndex !== undefined) res.txIndex = BigInt(rc.transactionIndex).toString();
+  res.outcome = rc.status === '0x1' ? 'success' : 'reverted';
+  delete res.senderPaidWei;
+  delete res.payerUnclear;
+  if (!res.selfPaid) {
+    // Exactly two balance changes are evidence: 0 (the sponsor paid) and minus the fee (the sender paid).
+    // Anything else, or an unreadable balance, leaves the payer unestablished and the case fails.
+    const fee = rc.effectiveGasPrice ? BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice) : undefined;
+    try {
+      const at = async (b: bigint) => BigInt((await deps.req('eth_getBalance', [res.sender, `0x${b.toString(16)}`])) as string);
+      const delta = (await at(block)) - (await at(block - 1n));
+      if (fee !== undefined && fee > 0n && delta === -fee) {
+        res.senderPaidWei = fee.toString();
+        if (rc.status !== '0x1') res.outcome = 'rejected';
+      } else if (delta !== 0n) {
+        res.payerUnclear = `the sender balance moved by ${delta} wei in block ${block}, neither 0 (sponsor paid) nor the fee ${fee ?? 'unknown'} (sender paid): who paid is not established`;
+      }
+    } catch (e) {
+      res.payerUnclear = `could not read the sender balance around block ${block} (${(e as Error).message.split('\n')[0]}): a sponsor decline is not told apart from an app revert`;
+    }
+  }
+  if (cfg) res.quota = await quotaAround(deps.req, cfg, res.sender, block);
 }
 
 /** Sets pass/fail for executed cases, including the race rule (at most one approval). */
@@ -256,15 +292,33 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
         r.pass = false;
       }
     }
+    // A request the sponsor declined must leave the sender's quota exactly where it was.
+    if (r.outcome === 'rejected' && r.block && r.quota) {
+      const reads = Object.entries(r.quota).filter(([, v]) => !v.before.startsWith('error') && !v.after.startsWith('error'));
+      const moved = reads.filter(([, v]) => v.before !== v.after).map(([k]) => k);
+      if (moved.length) {
+        r.quotaCheck = `quota changed (${moved.join(', ')}) although the sponsor declined`;
+        r.pass = false;
+      } else if (reads.length) r.quotaCheck = 'quota unchanged by the declined request';
+    }
+    // a sponsored call that succeeded must not have cost the sender anything
+    if (r.outcome === 'success' && r.senderPaidWei && !r.selfPaid && want !== 'mined') {
+      r.quotaCheck = `the sender paid ${r.senderPaidWei} wei although the call was sponsored`;
+      r.pass = false;
+    }
+    if (r.payerUnclear) r.pass = false;
   }
   const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && r.outcome !== undefined);
   if (race.length && race.some((r) => ids.has(r.id))) {
     const ok = race.filter((r) => r.outcome === 'success').length <= 1;
-    for (const r of race) if (!r.nodeError?.startsWith('on resume')) r.pass = ok;
+    // the race rule decides which outcome is acceptable, but never clears a failed payer or quota check
+    const failedCheck = (r: CaseResult) =>
+      !!r.payerUnclear || !!r.quotaCheck?.startsWith('quota changed') || !!r.quotaCheck?.startsWith('the sender paid');
+    for (const r of race) if (!r.nodeError?.startsWith('on resume')) r.pass = ok && !failedCheck(r);
   }
   for (const r of state.results) {
     if (ids.has(r.id) && r.executed && r.outcome !== undefined) {
-      log(`${r.id}: ${r.outcome}${r.nodeError ? ` (${r.nodeError})` : ''}${r.quotaCheck ? ` [${r.quotaCheck}]` : ''} -> ${r.pass ? 'as expected' : `EXPECTED ${r.expect}${r.quotaCheck?.startsWith('quota unchanged') ? ' with quota charged' : ''}`}`);
+      log(`${r.id}: ${r.outcome}${r.nodeError ? ` (${r.nodeError})` : ''}${r.payerUnclear ? ` (${r.payerUnclear})` : ''}${r.quotaCheck ? ` [${r.quotaCheck}]` : ''} ->${r.pass ? 'as expected' : `EXPECTED ${r.expect}${r.quotaCheck?.startsWith('quota unchanged') ? ' with quota charged' : ''}`}`);
     }
   }
 }
@@ -480,13 +534,12 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     // A "rejected" case may still have been mined (a node error after it took the tx, or a node that does
     // not serve pooled txs by hash). Trust the receipt over the error.
     const fixed = new Set<string>();
-    for (const r of state.results.filter((x) => x.executed && x.outcome === 'rejected' && x.hash)) {
+    // (a result with a block is a decline that was included: already settled from its receipt)
+    for (const r of state.results.filter((x) => x.executed && x.outcome === 'rejected' && x.hash && !x.block)) {
       const rc = (await deps.req('eth_getTransactionReceipt', [r.hash])) as Receipt | null;
       if (!rc) continue;
       r.nodeError = `${r.nodeError ?? ''} (but a receipt exists: the tx was mined)`.trim();
-      r.outcome = rc.status === '0x1' ? 'success' : 'reverted';
-      Object.assign(r, { block: BigInt(rc.blockNumber).toString(), gasUsed: BigInt(rc.gasUsed).toString() });
-      if (rc.transactionIndex !== undefined) r.txIndex = BigInt(rc.transactionIndex).toString();
+      await recordMined(deps, r, rc, cfg);
       fixed.add(r.id);
     }
     if (fixed.size) judge(state, cfg, deps.log, fixed);
@@ -538,7 +591,7 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
   out.push(
     '## Boundary cases',
     '',
-    'Expected protocol behaviour is marked as such: an app-level revert is still charged to the payer, and a rejected sponsored request is not admitted (no receipt, no fee). Only a ❌ row is a discrepancy.',
+    'Expected protocol behaviour is marked as such. An app-level revert is still charged to the payer and still uses quota. A request the sponsor declines in `willPay` is still included (status 0): the sender pays its gas and no quota is used; the two are told apart by who paid (sender balance at N-1 and N). A request the node refuses before inclusion has no receipt and no fee. Only a ❌ row is a discrepancy.',
     '',
     '| Case | Boundary | Account | Expected | Outcome | Tx | Evidence | Quota (N-1 → N) |',
     '|---|---|---|---|---|---|---|---|',
@@ -547,9 +600,10 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
   const cell = (s: string) => s.replace(/\|/g, '/').replace(/\n/g, ' ');
   for (const r of state.results) {
     const d = defs.get(r.id);
-    const mined = r.outcome === 'success' || r.outcome === 'reverted';
+    const declined = r.outcome === 'rejected' && !!r.block;
+    const mined = r.outcome === 'success' || r.outcome === 'reverted' || declined;
     const why = mined
-      ? `gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}${r.quotaCheck ? `; ${r.quotaCheck}` : ''}`
+      ? `${declined ? `declined by the sponsor, still included: the sender paid ${r.senderPaidWei} wei; ` : ''}gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}${r.payerUnclear ? `; ${r.payerUnclear}` : ''}${r.quotaCheck ? `; ${r.quotaCheck}` : ''}`
       : (r.nodeError ?? r.blocked ?? r.preflight.find((p) => p.status === 'fail')?.detail ?? '');
     const verdict = r.blocked && !r.executed
       ? 'blocked (not sent)'
@@ -559,7 +613,7 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
           ? `pending${r.outcome ? ' (not mined yet)' : ''}`
           : `${r.outcome} ${r.pass ? '✅' : '❌'}`;
     const quota = r.quota ? Object.entries(r.quota).map(([k, v]) => `${k}: ${v.before} → ${v.after}`).join('; ') : '—';
-    const tx = r.outcome === 'rejected' ? 'not admitted' : r.executed ? link(r.hash) : '—';
+    const tx = r.outcome === 'rejected' && !declined ? 'not admitted' : r.executed ? link(r.hash) : '—';
     out.push(`| ${d?.title ?? r.id} (\`${r.id}\`) | ${d?.boundary ?? ''} | ${r.who} | ${r.expect} | ${verdict} | ${tx} | ${cell(why)} | ${cell(quota)} |`);
   }
   out.push('');
@@ -573,7 +627,7 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
     out.push('', `Approved: ${wins} of ${race.length} (at most one may be approved: ${wins <= 1 ? 'holds ✅' : 'violated ❌'}).`, '');
   }
 
-  const mined = state.results.filter((r) => r.executed && r.hash && (r.outcome === 'success' || r.outcome === 'reverted')).map((r) => r.hash!) as Hex[];
+  const mined = state.results.filter((r) => r.executed && r.hash && (r.outcome === 'success' || r.outcome === 'reverted' || (r.outcome === 'rejected' && r.block))).map((r) => r.hash!) as Hex[];
   if (mined.length) {
     out.push('## Fee attribution', '');
     out.push(

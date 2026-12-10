@@ -318,6 +318,22 @@ Each case is sent **once**. Its result is recorded in `proof-state.json`, so a r
 
 Each row names its case id, so a single case can be re-run with `--only <id>`.
 
+### How a decline shows up on-chain
+
+A sponsored request can fail in three ways, and the proof keeps them apart:
+
+| What happened | Receipt | Who pays the gas | Quota |
+|---|---|---|---|
+| The node refuses it before inclusion (water level, gas-price cap, encoding) | none | nobody | unchanged |
+| The sponsor declines in `willPay` | status 0 | **the sender** | unchanged |
+| The sponsor approves and the app call reverts | status 0 | the sponsor | **used** |
+
+The last two both have status 0, so the receipt alone cannot tell them apart. The proof reads the sender's balance at blocks N-1 and N: if the sender paid, the sponsor declined. It then fails the case if a declined request moved the quota, or if a reverted app call did not. `lk attribute` applies the same rule, so a declined request is never counted against the sponsor's vault.
+
+### Result on Atlantic
+
+[`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md) is the recorded run of all twelve cases against the challenge's ChallengeSponsor (`0xfa219F1493D5ee63cEbC266327E40F0A299D431B`) and its reference app, with `proof.config.json` and `proof-state.json` beside it. Every case came out as expected, every payer settlement matches the receipts, and every sender balance is accounted for.
+
 ### Running the proof against your own sponsor
 
 The proof can also run against a self-deployed GuardedSponsor that has equivalent test roles. One command deploys the example app (`store(uint256)`, which reverts on 0) and the sponsor. It gives A and B the role, gives C none, and writes the proof config:

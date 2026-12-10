@@ -28,6 +28,8 @@ export interface TxAttribution {
   effectiveGasPrice: bigint;
   fee: bigint;
   value: bigint;
+  /** Set by reconcile: the sponsor declined in willPay, so the tx was included with status 0 and the sender paid. */
+  declined?: boolean;
 }
 
 export interface BlockReconciliation {
@@ -54,7 +56,7 @@ export interface SenderCheck {
   balanceDelta: bigint;
   /** What the sender should have lost if the sponsor paid all gas: only `value` of successful txs. */
   expectedDelta: bigint;
-  verdict: 'sender paid no gas' | 'sender paid gas' | 'sender paid gas (sponsorship not applied)' | 'other activity';
+  verdict: 'sender paid no gas' | 'sender paid gas' | 'sender paid gas (sponsorship not applied)' | 'sender paid the gas of the declined request only' | 'other activity';
 }
 
 const big = (h: unknown) => BigInt(h as string);
@@ -157,13 +159,48 @@ export async function reconcile(
     return blockCache.get(n)!;
   };
   const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const balCache = new Map<string, Promise<bigint>>();
+  const balanceAt = (who: Address, n: bigint) => {
+    const k = `${who.toLowerCase()}:${n}`;
+    if (!balCache.has(k)) balCache.set(k, rpc.request({ method: 'eth_getBalance', params: [who, hex(n)] }).then(big));
+    return balCache.get(k)!;
+  };
+  /** What a sender's balance moves by in a block if every sponsored tx is paid by its sponsor. */
+  const baseDelta = (inBlock: Awaited<ReturnType<typeof loadBlock>>, sender: Address) =>
+    inBlock.filter((t) => t.to && eq(t.to, sender) && t.status === 'success').reduce((a, t) => a + t.value, 0n) -
+    inBlock.filter((t) => eq(t.sender, sender)).reduce((a, t) => a + (t.status === 'success' ? t.value : 0n) + (t.sponsored ? 0n : t.fee), 0n);
+  /**
+   * Sponsored txs of a block that the sponsor declined in willPay. Such a tx is still included with
+   * status 0 and its SENDER pays the gas, so the payer owes nothing for it. Recognised when the
+   * sender's balance fell by exactly the fees of its status-0 sponsored txs.
+   */
+  const declinedCache = new Map<bigint, Promise<Set<string>>>();
+  const declinedIn = (n: bigint) => {
+    if (!declinedCache.has(n)) {
+      declinedCache.set(n, (async () => {
+        const inBlock = await blockTxs(n);
+        const out = new Set<string>();
+        const failed = inBlock.filter((t) => t.sponsored && t.status === 'reverted');
+        for (const sender of new Set(failed.map((t) => t.sender.toLowerCase() as Address))) {
+          const own = failed.filter((t) => eq(t.sender, sender));
+          const fees = own.reduce((a, t) => a + t.fee, 0n);
+          const delta = (await balanceAt(sender, n)) - (await balanceAt(sender, n - 1n));
+          if (fees > 0n && delta === baseDelta(inBlock, sender) - fees) for (const t of own) out.add(t.hash.toLowerCase());
+        }
+        return out;
+      })());
+    }
+    return declinedCache.get(n)!;
+  };
+  for (const t of txs) if ((await declinedIn(t.block)).has(t.hash.toLowerCase())) t.declined = true;
 
   // Payer settlement: the whole block's obligation for that payer, not just the caller's txs.
   const blocks: BlockReconciliation[] = [];
   const payerBlocks = new Map<string, { block: bigint; payer: Address }>();
   for (const t of txs.filter((t) => t.sponsored)) payerBlocks.set(`${t.block}:${t.payer.toLowerCase()}`, { block: t.block, payer: t.payer });
   for (const { block, payer } of payerBlocks.values()) {
-    const all = (await blockTxs(block)).filter((t) => t.sponsored && eq(t.payer, payer));
+    const declined = await declinedIn(block);
+    const all = (await blockTxs(block)).filter((t) => t.sponsored && eq(t.payer, payer) && !declined.has(t.hash.toLowerCase()));
     const own = all.filter((t) => mine.has(t.hash.toLowerCase()));
     const [before, after, written] = await Promise.all([
       lockedAt(rpc, registry, payer, block - 1n),
@@ -203,14 +240,16 @@ export async function reconcile(
     const inBlock = await blockTxs(block);
     const outgoing = inBlock.filter((t) => eq(t.sender, sender));
     const incoming = inBlock.filter((t) => t.to && eq(t.to, sender) && t.status === 'success');
-    const [b0, b1] = (await Promise.all([
-      rpc.request({ method: 'eth_getBalance', params: [sender, hex(block - 1n)] }),
-      rpc.request({ method: 'eth_getBalance', params: [sender, hex(block)] }),
-    ])).map(big);
+    const [b0, b1] = await Promise.all([balanceAt(sender, block - 1n), balanceAt(sender, block)]);
     const balanceDelta = b1 - b0;
-    const expectedDelta =
-      incoming.reduce((a, t) => a + t.value, 0n) -
-      outgoing.reduce((a, t) => a + (t.status === 'success' ? t.value : 0n) + (t.sponsored ? 0n : t.fee), 0n);
+    const declined = await declinedIn(block);
+    const declinedFees = outgoing.filter((t) => declined.has(t.hash.toLowerCase())).reduce((a, t) => a + t.fee, 0n);
+    const expectedDelta = baseDelta(inBlock, sender) - declinedFees;
+    if (declinedFees > 0n) {
+      // "only" holds when every tx of the sender in the block is sponsored; with a self-paid tx too, it paid more
+      senders.push({ sender, block, balanceDelta, expectedDelta, verdict: outgoing.every((t) => t.sponsored) ? 'sender paid the gas of the declined request only' : 'sender paid gas' });
+      continue;
+    }
     const allSponsored = outgoing.every((t) => t.sponsored);
     // If the sender also paid the gas of its sponsored-type txs, the sponsorship was not applied.
     const ifSenderPaidAll =
@@ -237,7 +276,7 @@ export function renderMarkdown(r: Awaited<ReturnType<typeof reconcile>>, labels:
   out.push('| Case | Tx | Block/idx | Type | Sender | Payer | Status | Gas used | Price | Fee |', '|---|---|---|---|---|---|---|---|---|---|');
   for (const t of r.txs) {
     out.push(
-      `| ${L(t.hash)} | \`${t.hash}\` | ${t.block}/${t.index} | ${t.type} | \`${t.sender}\` | \`${t.payer}\` | ${t.status} | ${t.gasUsed} | ${t.effectiveGasPrice} | ${fmt(t.fee)} |`,
+      `| ${L(t.hash)} | \`${t.hash}\` | ${t.block}/${t.index} | ${t.type} | \`${t.sender}\` | \`${t.payer}\` | ${t.declined ? 'declined: sender paid' : t.status} | ${t.gasUsed} | ${t.effectiveGasPrice} | ${fmt(t.fee)} |`,
     );
   }
   out.push('', '**Payer settlement per block** (locked balance at N-1 vs N, against Σ gasUsed × effectiveGasPrice)', '');

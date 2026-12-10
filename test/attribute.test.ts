@@ -127,6 +127,24 @@ describe('fee attribution', () => {
     const r = await reconcile(rpc, REG, [h(1), h(2)]);
     expect(r.senders.find((s) => s.sender === A)!.verdict).toBe('sender paid gas (sponsorship not applied)');
   });
+
+  it('a sponsor decline (status 0, the sender paid exactly that fee) is not owed by the payer', async () => {
+    // A's reverted tx (fee 50) was declined in willPay: A paid it, the vault owes only 100 + 30
+    const base = fake({ lockedPost: 870n });
+    const rpc: RpcClient = {
+      async request(a) {
+        const p = a.params as string[];
+        if (a.method === 'eth_getBalance' && p[0] === A) return p[1] === '0x9' ? x(1000n) : x(950n);
+        return base.request(a);
+      },
+    };
+    const r = await reconcile(rpc, REG, [h(1), h(2)]);
+    expect(r.txs.find((t) => t.hash === h(2))!.declined).toBe(true);
+    expect(r.txs.find((t) => t.hash === h(1))!.declined).toBeFalsy();
+    expect(r.blocks[0]).toMatchObject({ owed: 130n, ownOwed: 100n, verdict: 'match' });
+    expect(r.senders.find((s) => s.sender === A)!).toMatchObject({ expectedDelta: -50n, verdict: 'sender paid the gas of the declined request only' });
+    expect(renderMarkdown(r)).toMatch(/declined: sender paid/);
+  });
 });
 
 describe('lockedAt', () => {
