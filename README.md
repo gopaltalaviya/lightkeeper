@@ -334,6 +334,8 @@ The last two both have status 0, so the receipt alone cannot tell them apart. Th
 
 [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md) is the recorded run of all twelve cases against the challenge's ChallengeSponsor (`0xfa219F1493D5ee63cEbC266327E40F0A299D431B`) and its reference app, with `proof.config.json` and `proof-state.json` beside it. Every case came out as expected, every payer settlement matches the receipts, and every sender balance is accounted for.
 
+The agent tools were exercised on Atlantic as well. With sending limited to one transaction, one payer and one target, `lk_preflight` and then `lk_send_gasless` sent [`0x73c89338…`](https://atlantic.pharosscan.xyz/tx/0x73c8933805cb42bbf2dcd2d7b798faf6e5861a29e0d473ac1954ed3d66dee4d0) (success, block 34304605, 34,266 gas, paid by the sponsor). `lk_who_paid` then reported it as sponsor-paid with a matching vault debit, and reported a declined request from the proof as paid by its sender with nothing owed by the vault.
+
 ### Running the proof against your own sponsor
 
 The proof can also run against a self-deployed GuardedSponsor that has equivalent test roles. One command deploys the example app (`store(uint256)`, which reverts on 0) and the sponsor. It gives A and B the role, gives C none, and writes the proof config:
