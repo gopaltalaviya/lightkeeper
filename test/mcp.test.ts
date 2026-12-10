@@ -23,6 +23,8 @@ interface World {
   receipt?: Record<string, string>;
   receiptThrows?: boolean;
   sendError?: { code: number; message: string };
+  /** When set, the node also serves the mined tx and the sender's balance fell by this much in its block. */
+  senderLoss?: bigint;
 }
 
 function calldataGas(h: string): bigint {
@@ -46,7 +48,7 @@ function deps(w: World, env: Record<string, string> = {}): McpDeps {
         case 'eth_getCode':
           return [SPONSOR, REGISTRY].includes((p[0] as unknown as string).toLowerCase()) ? '0x6080' : '0x';
         case 'eth_getBalance':
-          return x(10n ** 18n);
+          return x(10n ** 18n - ((params as string[])[1] === w.receipt?.blockNumber ? (w.senderLoss ?? 0n) : 0n));
         case 'eth_getTransactionCount':
           return x(3n);
         case 'eth_call': {
@@ -65,7 +67,7 @@ function deps(w: World, env: Record<string, string> = {}): McpDeps {
           w.sent.push(p[0] as unknown as string);
           return keccak256(p[0] as unknown as Hex);
         case 'eth_getTransactionByHash':
-          return null;
+          return w.senderLoss === undefined ? null : { hash: (params as string[])[0], from: SENDER, type: '0x53', payer: SPONSOR };
         case 'eth_getTransactionReceipt':
           if (w.receiptThrows) throw new Error('fetch failed');
           return w.receipt ?? null;
@@ -100,17 +102,17 @@ describe('MCP server: protocol', () => {
     expect(r.result!.protocolVersion).toBe('2025-06-18');
   });
 
-  it('tools/list: five tools with closed schemas, none exposing an RPC url, a key or a force switch', async () => {
+  it('tools/list: six tools with closed schemas, none exposing an RPC url, a key or a force switch', async () => {
     const r = (await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, deps(world()))) as Reply;
     const tools = (r.result as unknown as { tools: { name: string; description: string; inputSchema: { additionalProperties: boolean; properties: Record<string, unknown>; required: string[] } }[] }).tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(['lk_explain', 'lk_monitor', 'lk_preflight', 'lk_send_gasless', 'lk_who_paid']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['lk_explain', 'lk_monitor', 'lk_preflight', 'lk_send_gasless', 'lk_who_paid', 'lk_why']);
     for (const t of tools) {
       expect(t.description.length).toBeGreaterThan(20);
       expect(t.inputSchema.additionalProperties).toBe(false);
       for (const p of Object.keys(t.inputSchema.properties)) expect(p).not.toMatch(/rpc|key|force|registry|seed/i);
     }
     expect(tools.find((t) => t.name === 'lk_preflight')!.inputSchema.required).toEqual(['sender', 'to', 'payer']);
-    expect(TOOLS.length).toBe(5);
+    expect(TOOLS.length).toBe(6);
   });
 
   it('notifications and client responses get no reply; ping gets an empty result', async () => {
@@ -216,9 +218,37 @@ describe('MCP server: tools', () => {
   });
 
   it('lk_send_gasless: a reverted call is reported as charged to the sponsor', async () => {
-    const w = world({ receipt: { status: '0x0', blockNumber: '0x65', gasUsed: x(60_000n) } });
+    // status 0 and the sender's balance did not move: the sponsor paid for a call that reverted
+    const w = world({ receipt: { status: '0x0', blockNumber: '0x65', gasUsed: x(60_000n), effectiveGasPrice: x(10n ** 9n) }, senderLoss: 0n });
     const r = await call(deps(w, { LK_SENDER_KEY: KEY, LK_MCP_ALLOW_SEND: '1' }), 'lk_send_gasless', TX);
     expect(text(r)).toMatch(/result: reverted \(the sponsor was still charged\)/);
+  });
+
+  it('lk_send_gasless: a sponsor decline (status 0, the sender paid the fee) is not reported as sponsor-charged, and is final', async () => {
+    const w = world({ receipt: { status: '0x0', blockNumber: '0x65', gasUsed: x(60_000n), effectiveGasPrice: x(10n ** 9n) }, senderLoss: 60_000n * 10n ** 9n });
+    const d = deps(w, { LK_SENDER_KEY: KEY, LK_MCP_ALLOW_SEND: '1' });
+    const r = await call(d, 'lk_send_gasless', TX);
+    expect(text(r)).toMatch(/result: declined by the sponsor/);
+    expect(text(r)).not.toMatch(/sponsor was still charged/);
+    // the outcome is final, so it does not hold later sends back as "unresolved"
+    expect(text(await call(d, 'lk_send_gasless', TX))).not.toMatch(/unresolved|no known outcome|still pending/i);
+  });
+
+  it('lk_send_gasless: status 0 with no evidence of who paid is reported as not established', async () => {
+    const w = world({ receipt: { status: '0x0', blockNumber: '0x65', gasUsed: x(60_000n) } });
+    const r = await call(deps(w, { LK_SENDER_KEY: KEY, LK_MCP_ALLOW_SEND: '1' }), 'lk_send_gasless', TX);
+    expect(text(r)).toMatch(/result: mined with status 0, but who paid is not established/);
+    expect(text(r)).not.toMatch(/sponsor was still charged/);
+  });
+
+  it('lk_why: explains a mined transaction from validated hashes only', async () => {
+    const w = world({ receipt: { status: '0x0', blockNumber: '0x65', gasUsed: x(60_000n), effectiveGasPrice: x(10n ** 9n) }, senderLoss: 60_000n * 10n ** 9n });
+    const r = await call(deps(w), 'lk_why', { hashes: [keccak256('0x01')] });
+    expect(JSON.parse(text(r).split('\nresult:')[0])[0]).toMatchObject({ verdict: 'declined', paidBy: 'sender' });
+    const bad = world();
+    const refused = await call(deps(bad), 'lk_why', { hashes: ['--json'] });
+    expect(refused.error ?? refused.result?.isError).toBeTruthy();
+    expect(bad.calls).toEqual([]);
   });
 
   it('arguments: flags cannot be smuggled in, and bad shapes are refused before any RPC call', async () => {

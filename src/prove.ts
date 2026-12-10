@@ -14,7 +14,8 @@ import { broadcast, buildTx, sizedPreflight, waitReceipt, type Receipt, type TxS
 import { rpcClient, type RawRequest } from './rpc.ts';
 import { sponsorAbi } from './abi.ts';
 import { paymentContext } from './preflight.ts';
-import { signSponsoredTx, type SponsoredTxFields } from './tx.ts';
+import { decodeSponsoredTx, signSponsoredTx, type SponsoredTxFields } from './tx.ts';
+import { replayDecision } from './why.ts';
 
 export type Who = 'A' | 'B' | 'C';
 export type Outcome = 'success' | 'reverted' | 'rejected' | 'not mined';
@@ -127,6 +128,8 @@ export interface CaseResult {
   quotaCheck?: string;
   /** What the sender's balance lost across the block of a sponsored tx. Set when the sponsor declined: the tx is still included and the sender pays. */
   senderPaidWei?: string;
+  /** The rule the sponsor's checkPayment view named in preflight, when it declined and has such a view. */
+  sponsorDecision?: string;
   /** Why the payer of a mined sponsored tx could not be established; such a case always fails. */
   payerUnclear?: string;
 }
@@ -488,6 +491,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
       };
       deps.log(`${c.id}: preflight ${r.ok ? 'PASS' : 'FAIL'}${r.ok ? '' : ` (${r.checks.filter((x) => x.status === 'fail').map((x) => x.detail).join('; ')})`}`);
       res.willPayError = r.willPayError?.name ?? (r.checks.find((x) => x.id === 'willPay')?.status === 'fail' ? 'undecoded revert' : undefined);
+      if (r.decision && !r.decision.approved && r.checks.find((x) => x.id === 'willPay')?.status === 'fail') res.sponsorDecision = r.decision.name;
       const why = predictionMismatch(c, r.checks);
       if (why) {
         res.blocked = why;
@@ -602,8 +606,18 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
     const d = defs.get(r.id);
     const declined = r.outcome === 'rejected' && !!r.block;
     const mined = r.outcome === 'success' || r.outcome === 'reverted' || declined;
+    // The sponsor's own reason: its checkPayment view, replayed with the mined tx's exact fields on block N-1.
+    let rule = '';
+    if (declined && r.raw && !r.selfPaid) {
+      try {
+        const dec = await replayDecision(req, decodeSponsoredTx(r.raw), r.sender, BigInt(r.block!) - 1n);
+        if (dec && !dec.approved) rule = `sponsor's rule (checkPayment replayed on block ${BigInt(r.block!) - 1n}): ${dec.name}; `;
+      } catch {
+        rule = '';
+      }
+    }
     const why = mined
-      ? `${declined ? `declined by the sponsor, still included: the sender paid ${r.senderPaidWei} wei; ` : ''}gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}${r.payerUnclear ? `; ${r.payerUnclear}` : ''}${r.quotaCheck ? `; ${r.quotaCheck}` : ''}`
+      ? `${declined ? `declined by the sponsor, still included: the sender paid ${r.senderPaidWei} wei; ${rule}` : ''}gas used ${r.gasUsed}, block ${r.block}${r.txIndex !== undefined ? `, index ${r.txIndex}` : ''}${r.selfPaid ? ', self-paid (type 2)' : ''}${r.payerUnclear ? `; ${r.payerUnclear}` : ''}${r.quotaCheck ? `; ${r.quotaCheck}` : ''}`
       : (r.nodeError ?? r.blocked ?? r.preflight.find((p) => p.status === 'fail')?.detail ?? '');
     const verdict = r.blocked && !r.executed
       ? 'blocked (not sent)'

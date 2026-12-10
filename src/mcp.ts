@@ -94,6 +94,8 @@ export const TOOLS: Tool[] = [
       3: 'reverted (the sponsor was still charged)',
       4: 'not mined in time, or its receipt could not be read (do not resend; check the hash with lk_who_paid)',
       5: 'rejected by the node (not admitted: no receipt, no fee)',
+      6: 'declined by the sponsor (still included; the sender paid its gas, no quota used)',
+      7: 'mined with status 0, but who paid is not established (sponsor decline or app revert): check the hash with lk_why',
     },
     params: {
       ...TX_PARAMS,
@@ -105,6 +107,14 @@ export const TOOLS: Tool[] = [
     description:
       'Fee attribution for mined transactions: for each block, who paid each fee (sponsor or sender), reconciled against the sponsor vault settlement and the sender balances. Read-only. Returns JSON with a verdict per block: match, shortfall, vault-write-in-block or mismatch.',
     command: 'attribute',
+    json: true,
+    params: { hashes: { kind: 'hashes', required: true, description: `Transaction hashes (1 to ${MAX_LIST}).` } },
+  },
+  {
+    name: 'lk_why',
+    description:
+      'Explains mined sponsored transactions: sponsored, app call reverted (the sponsor paid), or declined by the sponsor (still included; the sender paid), from the sender balance around the block and the receipt fee. For a sponsor with a checkPayment view it adds the rule that decided, replayed on the state before the block. Read-only. Returns JSON with a verdict per transaction: sponsored, app-reverted, declined, sender-paid, self-paid or unclear.',
+    command: 'why',
     json: true,
     params: { hashes: { kind: 'hashes', required: true, description: `Transaction hashes (1 to ${MAX_LIST}).` } },
   },
@@ -331,7 +341,7 @@ async function callTool(tool: Tool, args: unknown, deps: McpDeps): Promise<ToolR
   const hash = out.map((l) => /^sending (0x[0-9a-f]{64})$/.exec(l)?.[1]).find(Boolean);
   if (hash) {
     state.sends++;
-    if (errors.length || ![0, 3, 5].includes(code)) state.pending = hash;
+    if (errors.length || ![0, 3, 5, 6, 7].includes(code)) state.pending = hash;
   }
   if (errors.length) {
     if (hash) errors.push(`the transaction ${hash} may have been sent. Do not resend: check it with lk_who_paid.`);

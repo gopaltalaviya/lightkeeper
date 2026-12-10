@@ -17,14 +17,16 @@ interface FakeTx { from: Address; to: Address; type: string; payer?: Address; va
  * Block 10 holds, in order: A sponsored ok (fee 100), A sponsored revert (fee 50), B self-paid
  * (fee 70) and C sponsored by the same shared sponsor (fee 30), which the caller does not ask about.
  */
-function fake(opts: { lockedPrev?: bigint; lockedPost: bigint; registryLog?: boolean; noBlockReceipts?: boolean }): RpcClient {
+function fake(opts: { lockedPrev?: bigint; lockedPost: bigint; registryLog?: boolean; noBlockReceipts?: boolean; extra?: FakeTx[] }): RpcClient {
+  const more = Object.fromEntries((opts.extra ?? []).map((t, i) => [h(5 + i), t]));
   const txs: Record<string, FakeTx> = {
+    ...more,
     [h(1)]: { from: A, to: APP, type: '0x53', payer: SP, value: 0n, status: '0x1', gas: 100n },
     [h(2)]: { from: A, to: APP, type: '0x53', payer: SP, value: 0n, status: '0x0', gas: 50n },
     [h(3)]: { from: B, to: APP, type: '0x2', value: 0n, status: '0x1', gas: 70n },
     [h(4)]: { from: C, to: APP, type: '0x53', payer: SP, value: 0n, status: '0x1', gas: 30n },
   };
-  const order: string[] = [h(1), h(2), h(3), h(4)];
+  const order: string[] = [h(1), h(2), h(3), h(4), ...Object.keys(more)];
   const txJson = (hash: string) => {
     const t = txs[hash];
     return { hash, from: t.from, to: t.to, type: t.type, payer: t.payer, value: x(t.value), blockNumber: '0xa', transactionIndex: x(BigInt(order.indexOf(hash))) };
@@ -144,6 +146,33 @@ describe('fee attribution', () => {
     expect(r.blocks[0]).toMatchObject({ owed: 130n, ownOwed: 100n, verdict: 'match' });
     expect(r.senders.find((s) => s.sender === A)!).toMatchObject({ expectedDelta: -50n, verdict: 'sender paid the gas of the declined request only' });
     expect(renderMarkdown(r)).toMatch(/declined: sender paid/);
+  });
+
+  describe('one sender with a decline and an app revert in the same block', () => {
+    const aLoses = (base: RpcClient, loss: bigint): RpcClient => ({
+      async request(a) {
+        const p = a.params as string[];
+        if (a.method === 'eth_getBalance' && p[0] === A) return p[1] === '0x9' ? x(1000n) : x(1000n - loss);
+        return base.request(a);
+      },
+    });
+
+    it('splits them when only one set of failed txs adds up to what the sender paid', async () => {
+      // A: h(2) app revert (fee 50, vault pays) and h(5) declined (fee 20, A pays). Vault owes 100 + 50 + 30.
+      const extra = [{ from: A, to: APP, type: '0x53', payer: SP, value: 0n, status: '0x0', gas: 20n }];
+      const r = await reconcile(aLoses(fake({ lockedPost: 820n, extra }), 20n), REG, [h(1), h(2), h(5)]);
+      expect(r.txs.find((t) => t.hash === h(5))!.declined).toBe(true);
+      expect(r.txs.find((t) => t.hash === h(2))!.declined).toBeFalsy();
+      expect(r.blocks[0]).toMatchObject({ owed: 180n, verdict: 'match' });
+      expect(r.senders.find((s) => s.sender === A)!).toMatchObject({ balanceDelta: -20n, expectedDelta: -20n });
+    });
+
+    it('marks none when two sets fit (equal fees): it does not pick one', async () => {
+      const extra = [{ from: A, to: APP, type: '0x53', payer: SP, value: 0n, status: '0x0', gas: 50n }];
+      const r = await reconcile(aLoses(fake({ lockedPost: 820n, extra }), 50n), REG, [h(1), h(2), h(5)]);
+      expect(r.txs.some((t) => t.declined)).toBe(false);
+      expect(r.senders.find((s) => s.sender === A)!.verdict).toBe('other activity');
+    });
   });
 });
 

@@ -35,6 +35,8 @@ interface Opts {
   senderCharged: boolean;
   /** Quota read for a sender at a block. */
   quota: (block: string) => bigint;
+  /** Whether the sponsor has a checkPayment view. */
+  check?: boolean;
 }
 
 function chain(o: Partial<Opts> = {}) {
@@ -62,6 +64,12 @@ function chain(o: Partial<Opts> = {}) {
         return '0x0';
       case 'eth_call':
         if (p[0].to.toLowerCase() === SPONSOR) {
+          if (p[0].data.startsWith('0xba6e0dc6')) {
+            // checkPayment: (decision, reserveWei, remainingWei); a sponsor without the view reverts
+            if (!opt.check) throw revert();
+            const w = (n: bigint) => n.toString(16).padStart(64, '0');
+            return declined(p[0].from) ? `0x${w(9n)}${w(128n)}${w(0n)}` : `0x${w(0n)}${w(128n)}${w(1000n)}`;
+          }
           if (p[0].data.startsWith(toFunctionSelector(QUOTA))) return `0x${opt.quota((params as string[])[1]).toString(16).padStart(64, '0')}`;
           return declined(p[0].from) ? FALSE : TRUE;
         }
@@ -147,6 +155,33 @@ describe('a sponsor decline that is still included (status 0, the sender pays)',
     expect(r.payerUnclear).toMatch(/neither 0 .* nor the fee/);
     const md = await renderProof(cfg(), s, async () => null, REGISTRY, 'https://e.x');
     expect(md.split('\n').find((l) => l.includes('`c-unauthorised`'))).toMatch(/neither 0/);
+  });
+
+  it('names the sponsor rule when the sponsor has a checkPayment view, and shows the quota a call reserves', async () => {
+    const c = chain({ decline: [ADDR.C], check: true });
+    const s = await runProof(cfg(), deps(c.req), { execute: false, statePath, only: ['c-unauthorised', 'b-control'] });
+    const byId = Object.fromEntries(s.results.map((r) => [r.id, r]));
+    expect(byId['c-unauthorised'].sponsorDecision).toBe('InsufficientBudget');
+    expect(byId['c-unauthorised'].preflight.find((p) => p.id === 'willPay')!.detail).toMatch(/sponsor declines: InsufficientBudget/);
+    expect(byId['b-control'].sponsorDecision).toBeUndefined();
+    expect(byId['b-control'].preflight.find((p) => p.id === 'quota')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/reserves 128 wei .* of 1000 wei: 7 such calls fit/) });
+  });
+
+  it('adds no quota line and keeps the plain wording for a sponsor without the view', async () => {
+    const c = chain({ decline: [ADDR.C] });
+    const s = await runProof(cfg(), deps(c.req), { execute: false, statePath, only: ['c-unauthorised', 'b-control'] });
+    expect(s.results.flatMap((r) => r.preflight).some((p) => p.id === 'quota')).toBe(false);
+    expect(s.results.find((r) => r.id === 'c-unauthorised')!.preflight.find((p) => p.id === 'willPay')!.detail).toMatch(/must be exactly true/);
+  });
+
+  it('the race rule never clears a failed check: a declined racer whose quota moved still fails', async () => {
+    // B is declined (pays its own fee) but its quota moves anyway; A is approved and its call reverts.
+    const c = chain({ decline: [ADDR.B], quota: (b) => (b === '0x65' ? 600n : 1000n) });
+    const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'] });
+    const byId = Object.fromEntries(s.results.map((r) => [r.id, r]));
+    expect(byId['race-b']).toMatchObject({ outcome: 'rejected', pass: false });
+    expect(byId['race-b'].quotaCheck).toMatch(/quota changed/);
+    expect(byId['race-a'].pass).toBe(true); // at most one approval: the race rule itself holds
   });
 
   it('FAILS a case whose sender balance could not be read: a decline was not ruled out', async () => {

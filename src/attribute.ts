@@ -183,9 +183,26 @@ export async function reconcile(
         const failed = inBlock.filter((t) => t.sponsored && t.status === 'reverted');
         for (const sender of new Set(failed.map((t) => t.sender.toLowerCase() as Address))) {
           const own = failed.filter((t) => eq(t.sender, sender));
-          const fees = own.reduce((a, t) => a + t.fee, 0n);
           const delta = (await balanceAt(sender, n)) - (await balanceAt(sender, n - 1n));
-          if (fees > 0n && delta === baseDelta(inBlock, sender) - fees) for (const t of own) out.add(t.hash.toLowerCase());
+          // What the sender lost beyond its self-paid txs and transfers: the fees of the declined ones.
+          const paid = baseDelta(inBlock, sender) - delta;
+          if (paid <= 0n) continue;
+          if (own.length > 12) {
+            // too many to search: only the plain case, every failed tx declined
+            if (own.reduce((a, t) => a + t.fee, 0n) === paid) for (const t of own) out.add(t.hash.toLowerCase());
+            continue;
+          }
+          // (A balance change the block's transactions do not show, such as an internal transfer, could
+          // make an unrelated set add up; the per-block payer settlement check then reports a mismatch.)
+          // A sender can have both a decline and an app revert in one block. Accept a split only when
+          // exactly one set of its failed txs adds up to what it paid; an ambiguous block marks none.
+          const fits: number[] = [];
+          for (let mask = 1; mask < 1 << own.length && fits.length < 2; mask++) {
+            let sum = 0n;
+            for (let i = 0; i < own.length; i++) if (mask & (1 << i)) sum += own[i].fee;
+            if (sum === paid) fits.push(mask);
+          }
+          if (fits.length === 1) own.forEach((t, i) => { if (fits[0] & (1 << i)) out.add(t.hash.toLowerCase()); });
         }
         return out;
       })());

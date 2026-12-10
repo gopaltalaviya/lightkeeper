@@ -17,6 +17,8 @@ import { broadcast, buildTx as flowBuildTx, sizedPreflight as flowSized, waitRec
 import { WotsKeystore } from './pq/keystore.ts';
 import { httpRequest, parseRateLimit, rpcClient, type RawRequest } from './rpc.ts';
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from './tx.ts';
+import { decisionText } from './decision.ts';
+import { renderWhy, whyTx } from './why.ts';
 import { buildEcdsaPayerData, voucherDigest, type GuardDomain, type Voucher } from './voucher.ts';
 
 export const ATLANTIC = {
@@ -43,6 +45,7 @@ Commands
   preflight                      simulate a sponsored tx: every check the protocol and sponsor will apply
   send                           preflight, then sign (LK_SENDER_KEY) and broadcast; refuses on failure
   attribute <txhash...>          who paid each fee: receipts, payer settlement per block, sender balances
+  why <txhash...>                explain a mined sponsored tx: sponsored, app revert, or declined and by which sponsor rule
   monitor <sponsor...>           vault balance, pending withdrawal, burn rate and runway (exit 0/1/2)
   voucher                        issue a GuardedSponsor voucher (--scheme ecdsa | wots) as payer_data
   keygen --out <file>            create a post-quantum (WOTS+) voucher key and print its Merkle root
@@ -312,9 +315,36 @@ async function cmdSend(c: Ctx): Promise<number> {
     return 4;
   }
   const ok = rc.status === '0x1';
+  if (!ok) {
+    // Status 0 is either an app revert (the sponsor paid) or a sponsor decline (the sender paid).
+    let why: Awaited<ReturnType<typeof whyTx>> | undefined;
+    try {
+      why = await whyTx(c.req, sent.hash);
+    } catch {
+      why = undefined;
+    }
+    if (why?.verdict === 'declined') {
+      c.deps.print(`declined by the sponsor in block ${why.block}: the transaction was still included and the sender paid ${why.fee} wei`);
+      if (why.decision && !why.decision.approved) c.deps.print(`sponsor's rule (checkPayment replayed on block ${why.decisionBlock}): ${decisionText(why.decision)}`);
+      return 6;
+    }
+    if (why?.verdict !== 'app-reverted') {
+      // never call it sponsor-charged without evidence: the sender may have paid
+      c.deps.print(`mined with status 0 in block ${BigInt(rc.blockNumber)}, gas used ${BigInt(rc.gasUsed)}; who paid is not established: lk why ${sent.hash}`);
+      return 7;
+    }
+  }
   c.deps.print(`${ok ? 'success' : 'reverted (the sponsor was still charged)'} in block ${BigInt(rc.blockNumber)}, gas used ${BigInt(rc.gasUsed)}`);
   c.deps.print(`who paid: lk attribute ${sent.hash}`);
   return ok ? 0 : 3;
+}
+
+async function cmdWhy(c: Ctx, hashes: string[]): Promise<number> {
+  if (!hashes.length || hashes.some((h) => !/^0x[0-9a-fA-F]{64}$/.test(h))) throw new UsageError('why needs tx hashes');
+  const reports = [];
+  for (const h of hashes) reports.push(await whyTx(c.req, h as Hex));
+  c.deps.print(c.o.json ? json(reports) : reports.map(renderWhy).join('\n\n'));
+  return reports.some((r) => r.verdict === 'unclear') ? 1 : 0;
 }
 
 async function cmdAttribute(c: Ctx, hashes: string[]): Promise<number> {
@@ -471,6 +501,8 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
         return await cmdSend(c);
       case 'attribute':
         return await cmdAttribute(c, positionals);
+      case 'why':
+        return await cmdWhy(c, positionals);
       case 'monitor':
         return await cmdMonitor(c, positionals);
       case 'keygen':

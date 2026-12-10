@@ -8,7 +8,7 @@ It has four parts:
 
 | Part | What it does |
 |---|---|
-| **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_monitor`, `lk_explain`. Read-only unless you switch sending on. |
+| **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_why`, `lk_monitor`, `lk_explain`. Read-only unless you switch sending on. |
 | **SDK** (`src/`) | Encodes and signs `0x53` transactions. Runs preflight checks, including the gas that `willPay` takes out of the transaction's gasLimit. Attributes fees by settlement. Monitors a sponsor's pool. Builds vouchers. Keeps the state of one-time keys. |
 | **GuardedSponsor** (`contracts/`) | A `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
 | **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
@@ -99,6 +99,26 @@ The water level `W = M·G·P` is not exposed by the registry interface, so prefl
 
 The verdicts are `match`, `shortfall`, `vault-write-in-block` (a deposit or withdrawal happened in the same block) and `mismatch`. The vault balance is never used on its own.
 
+### Why did it fail?
+
+```sh
+lk why 0xb2c88272d99121747ff02dec70063d65daded0cc9aa6ec4af3d7737d3d590719
+```
+
+```
+0xb2c88272d99121747ff02dec70063d65daded0cc9aa6ec4af3d7737d3d590719
+  block 34297988, reverted, sponsored (0x53)
+  sender 0x25f9…d8fc, sponsor 0xfa21…431b
+  declined by the sponsor: the transaction was still included, and the sender paid 27370000000000 wei; no quota was used
+  sponsor's rule (checkPayment replayed on block 34297987): WrongTarget: the call target is not the sponsor's allowed contract; sender budget 19872000000000000 wei
+```
+
+`lk why <hash...>` explains a mined sponsored transaction. Who paid comes from the chain: the sender's balance at blocks N-1 and N, compared with the receipt fee. A transaction is called a decline only when the sender lost exactly the fee, and an app revert only when the sender lost nothing; anything else is reported as not established (exit 1).
+
+The rule comes from the sponsor itself. A sponsor that exposes the read-only `checkPayment(PaymentContext)` view, as the challenge's ChallengeSponsor does, is asked the same question again with the transaction's exact fields on the state before its block. That is a replay, not a receipt field: an earlier transaction in the same block can change the state, and `lk why` says so when the replay disagrees with what happened. A sponsor without the view is not explained; nothing is guessed.
+
+Preflight uses the same view before sending. A decline names its rule (`sponsor declines: InsufficientBudget: …`), and an approval adds a `quota` line: how much of the sender's budget the call reserves (`gasLimit × maxFeePerGas`, not the fee actually paid) and how many such calls still fit.
+
 ### Pool monitor
 
 `lk monitor <sponsor...>` reports the locked balance, any pending withdrawal, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
@@ -136,6 +156,7 @@ An AI agent that pays for its own transactions has the same problem a person doe
 | `lk_preflight` | Every check for a sponsored call before it is signed; returns the report as JSON. | no |
 | `lk_send_gasless` | Preflight, sign with `LK_SENDER_KEY`, send once, wait for the receipt. | yes |
 | `lk_who_paid` | Fee attribution for transaction hashes, reconciled per block. | no |
+| `lk_why` | Why a mined sponsored transaction ended as it did: sponsored, app revert, or declined, and by which sponsor rule. | no |
 | `lk_monitor` | Pool balance, burn rate and runway of sponsors. | no |
 | `lk_explain` | Decodes a `willPay` rejection. | no |
 
