@@ -2,13 +2,40 @@
 
 Guardrails for gasless transactions on Pharos. Lightkeeper checks a sponsored (type `0x53`) transaction before it is sent, explains why a sponsor rejected it, and shows afterwards who paid for it. It also ships a sponsor contract with tight spending limits and an optional quantum-safe signing mode.
 
-It has three parts:
+[![ci](https://github.com/gopaltalaviya/lightkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/gopaltalaviya/lightkeeper/actions/workflows/ci.yml)
+
+It has four parts:
 
 | Part | What it does |
 |---|---|
+| **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_monitor`, `lk_explain`. Read-only unless you switch sending on. |
 | **SDK** (`src/`) | Encodes and signs `0x53` transactions. Runs preflight checks, including the gas that `willPay` takes out of the transaction's gasLimit. Attributes fees by settlement. Monitors a sponsor's pool. Builds vouchers. Keeps the state of one-time keys. |
 | **GuardedSponsor** (`contracts/`) | A `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
 | **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
+
+## Verify it in five minutes
+
+None of these steps needs a key or sends a transaction.
+
+```sh
+git clone https://github.com/gopaltalaviya/lightkeeper && cd lightkeeper
+npm install
+
+npm run test:contracts   # the sponsor contract: unit, fuzz and model-based tests (needs Foundry)
+npm test                 # SDK, CLI and agent tools; with Foundry installed, also full flows on a local anvil chain
+```
+
+Then against the live Pharos Atlantic testnet, read-only:
+
+```sh
+npm run lk -- doctor                                               # RPC, chain id, registry
+npm run lk -- monitor 0x78e4F60a08118F57b63f063bAC296cC38a4adA66   # the challenge sponsor's pool
+npm run lk -- preflight --sender <your address> --to <your address> \
+  --payer 0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356               # would the warmup sponsor pay for you, and at what gas?
+npm run prove                                                      # the boundary cases as a dry run (needs proof.config.json)
+```
+
+The same tests run on every push: see the `ci` badge above. To repeat the on-chain proof with your own accounts, see [Boundary verification](#boundary-verification).
 
 ## Quickstart
 
@@ -95,6 +122,52 @@ The page has no dependencies and loads nothing from other sites. Its server list
 - Request and response sizes are capped, the page is served with a strict Content-Security-Policy, and the RPC URL, which may carry an API key, never appears in a response.
 
 Use `--config`, `--state` and `--port` to point it elsewhere.
+
+### Agent tools (MCP)
+
+```sh
+npm run mcp       # a Model Context Protocol server on stdio
+```
+
+An AI agent that pays for its own transactions has the same problem a person does, with less judgement: a sponsored call that fails late still costs the sponsor. The server gives an agent the same checks as the CLI, through the same code:
+
+| Tool | What it does | Changes state |
+|---|---|---|
+| `lk_preflight` | Every check for a sponsored call before it is signed; returns the report as JSON. | no |
+| `lk_send_gasless` | Preflight, sign with `LK_SENDER_KEY`, send once, wait for the receipt. | yes |
+| `lk_who_paid` | Fee attribution for transaction hashes, reconciled per block. | no |
+| `lk_monitor` | Pool balance, burn rate and runway of sponsors. | no |
+| `lk_explain` | Decodes a `willPay` rejection. | no |
+
+To add it to an MCP client, copy `examples/mcp.config.example.json` into the client's configuration and set the path.
+
+What an agent can and cannot do:
+
+- **Read-only by default.** `lk_send_gasless` is refused unless the operator starts the server with `LK_MCP_ALLOW_SEND=1`.
+- **No force switch.** A transaction whose preflight fails is never sent.
+- **No double send.** Every send reports its hash, also when the receipt cannot be read. Until that transaction has a receipt, further sends are refused, so a retry by the agent can never become a second transaction.
+- **Operator limits on sending.** Value is refused unless `LK_MCP_MAX_VALUE` allows it. `LK_MCP_MAX_SENDS` caps the sends of one server run (default 10). `LK_MCP_PAYERS` and `LK_MCP_TARGETS` are optional comma-separated allowlists for the sponsor and the called contract. A limit that cannot be read refuses the send.
+- **The operator chooses the endpoint and the key.** The RPC URL, registry, chain id and key come from the environment only. No tool argument can set them, and the key and the RPC URL never appear in a result.
+- **Arguments cannot become flags.** Every argument is checked against its shape, and unknown arguments are refused.
+- **One tool call at a time.** Tool calls run in order, so two sends cannot race for a nonce. `ping` is answered at once and is never held up by a slow call.
+
+### Use it as a library
+
+```ts
+import { ATLANTIC, buildTx, sizedPreflight, signSponsoredTx, broadcast, httpRequest } from 'lightkeeper';
+
+const req = httpRequest(ATLANTIC.rpc);
+const draft = await buildTx(req, account.address, { to: app, data, payer: sponsor });
+const { tx, r } = await sizedPreflight(req, ATLANTIC.registry, draft, account.address, false);
+if (r.ok) await broadcast(req, await signSponsoredTx(tx, account));
+```
+
+`npm install` builds the package into `dist/`, with type declarations. Two runnable examples are in `examples/`:
+
+- `send-sponsored.ts`: check, sign, send and attribute one sponsored call.
+- `watch-sponsor.ts`: a read-only pool check whose exit code suits cron or CI.
+
+`npm run deploy`, `npm run prove` and `npm run ui` read the contracts and the console page from the checkout, so run those from a clone.
 
 ## GuardedSponsor
 
@@ -267,7 +340,9 @@ Rate-limit replies are retried, whether they arrive as HTTP 429 or as a JSON-RPC
 
 ```
 src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  rpc.ts  cli.ts  ui-server.ts
+            mcp.ts (agent tools)  index.ts (library entry)
 src/pq/     wots.ts (WOTS+ signer and Merkle tree)  keystore.ts (one-time key state)
+examples/   send-sponsored.ts  watch-sponsor.ts  mcp.config.example.json
 contracts/  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
 scripts/    prove.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
 web/        index.html (the console: one self-contained page)

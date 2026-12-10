@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lightkeeper": {
+      "command": "npx",
+      "args": ["tsx", "src/mcp.ts"],
+      "cwd": "/path/to/lightkeeper",
+      "env": {
+        "LK_RPC": "https://atlantic.dplabs-internal.com"
+      }
+    }
+  }
+}

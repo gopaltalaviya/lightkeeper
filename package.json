@@ -1,19 +1,38 @@
 {
   "name": "lightkeeper",
   "version": "0.1.0",
-  "description": "Quantum-safe guardrails for gasless (0x53 sponsored) transactions on Pharos: SDK, guarded sponsor contract and CLI.",
+  "description": "Quantum-safe guardrails for gasless (0x53 sponsored) transactions on Pharos: SDK, guarded sponsor contract, CLI and agent tools.",
   "type": "module",
   "license": "MIT",
-  "bin": {
-    "lk": "./src/cli.ts"
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
+  "bin": {
+    "lk": "./dist/cli.js",
+    "lk-mcp": "./dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "web",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "test": "vitest run",
     "test:contracts": "cd contracts && forge test",
     "build:contracts": "cd contracts && forge build",
     "fixtures": "tsx scripts/gen-fixtures.ts",
     "typecheck": "tsc --noEmit",
     "lk": "tsx src/cli.ts",
+    "mcp": "tsx src/mcp.ts",
     "prove": "tsx scripts/prove.ts",
     "deploy": "tsx scripts/deploy-guard.ts",
     "ui": "tsx scripts/ui.ts"

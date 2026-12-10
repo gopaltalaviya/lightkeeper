@@ -1,16 +1,16 @@
-#!/usr/bin/env -S npx tsx
+#!/usr/bin/env node
 /**
  * lk: the Lightkeeper command line for Pharos gasless (0x53 sponsored) transactions.
  * Private keys are read from environment variables only, never from flags or files on the command line.
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { bytesToHex, decodeErrorResult, isAddress, isHex, type Address, type Hex, formatEther } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { reconcile, renderMarkdown } from './attribute.ts';
 import { guardErrorHelp, guardErrorsAbi } from './guard-abi.ts';
+import { isMain } from './is-main.ts';
 import { checkSponsor, type Health } from './monitor.ts';
 import type { PreflightReport } from './preflight.ts';
 import { broadcast, buildTx as flowBuildTx, sizedPreflight as flowSized, waitReceipt } from './flow.ts';
@@ -299,7 +299,14 @@ async function cmdSend(c: Ctx): Promise<number> {
   if (sent.accepted === 'unknown') {
     c.deps.print(`the send errored (${sent.error}) and the node could not be asked; waiting for ${sent.hash} anyway. Do NOT re-run send: check with lk attribute ${sent.hash}`);
   } else c.deps.print(`sent ${sent.hash}`);
-  const rc = await waitReceipt(c.req, sent.hash, c.deps.sleep, Number(c.o.timeout ?? '90'));
+  let rc: Awaited<ReturnType<typeof waitReceipt>>;
+  try {
+    rc = await waitReceipt(c.req, sent.hash, c.deps.sleep, Number(c.o.timeout ?? '90'));
+  } catch (e) {
+    // the tx is out: a failed receipt read must never look like a failed send
+    c.deps.print(`sent, but the receipt could not be read (${(e as Error).message.split('\n')[0]}). Do not resend: check it with lk attribute ${sent.hash}`);
+    return 4;
+  }
   if (!rc) {
     c.deps.print(`not mined after ${c.o.timeout ?? '90'} s; check later with: lk attribute ${sent.hash}`);
     return 4;
@@ -485,7 +492,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2), {
     env: process.env,
     print: (s) => console.log(s),
