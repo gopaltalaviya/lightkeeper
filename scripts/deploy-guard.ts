@@ -91,5 +91,8 @@ try {
     console.log(`proof config for this sponsor written to ${o['proof-config']} (A, B allowlisted; C has no role)`);
   }
 } catch (e) {
-  fail((e as Error).message);
+  // not process.exit: after network I/O, exiting while sockets close aborts Node on Windows
+  // (libuv UV_HANDLE_CLOSING assertion, exit 0xC0000409) instead of returning 1
+  console.error((e as Error).message);
+  process.exitCode = 1;
 }

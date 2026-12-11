@@ -66,7 +66,7 @@ describe.skipIf(!enabled)('lk on a real EVM (anvil)', () => {
       }
     }
     const owner = privateKeyToAccount(OWNER_KEY);
-    const wallet = createWalletClient({ account: owner, transport: http(RPC), chain: { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } });
+    const wallet = createWalletClient({ account: owner, transport: http(RPC), chain: { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } });
     const deploy = async (a: { abi: Abi; bytecode: Hex }, args: unknown[] = []) => {
       const hash = await wallet.deployContract({ abi: a.abi, bytecode: a.bytecode, args });
       return (await pub.waitForTransactionReceipt({ hash })).contractAddress as Address;
@@ -137,7 +137,7 @@ describe.skipIf(!enabled)('lk on a real EVM (anvil)', () => {
     expect(await main(['keygen', '--out', seed, '--height', '3'], k.deps)).toBe(0);
     const [, root, pubSeed] = /setPqRoot\((0x[0-9a-f]{64}), (0x[0-9a-f]{64}), 3\)/.exec(k.out.join('\n'))!;
     const owner = privateKeyToAccount(OWNER_KEY);
-    const wallet = createWalletClient({ account: owner, transport: http(RPC), chain: { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } });
+    const wallet = createWalletClient({ account: owner, transport: http(RPC), chain: { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } });
     const hash = await wallet.writeContract({ address: sponsor, abi: parseAbi(['function setPqRoot(bytes32,bytes32,uint8)']), functionName: 'setPqRoot', args: [root as Hex, pubSeed as Hex, 3] });
     await createPublicClient({ transport: http(RPC) }).waitForTransactionReceipt({ hash });
 

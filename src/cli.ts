@@ -54,7 +54,7 @@ Commands
 Transaction options (preflight, send, voucher)
   --to <addr> --data <hex> --value <amt> --payer <sponsor> --payer-data <hex>
   --gas <n> --max-fee <amt> --tip <amt> --nonce <n> --sender <addr>
-  amounts accept wei, or a suffix: 2gwei, 0.5phrs
+  amounts accept wei, or a suffix: 2gwei, 0.5pros
 
 Common options
   --rpc <url> (LK_RPC)  --registry <addr> (LK_REGISTRY)  --json
@@ -100,11 +100,11 @@ class UsageError extends Error {}
 
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? x.toString() : x), 2);
 
-/** wei, or a decimal with a gwei / phrs suffix. */
+/** wei, or a decimal with a gwei / pros suffix (phrs and eth: 18-decimal aliases). */
 export function parseAmount(s: string, what: string): bigint {
-  const m = /^(\d+(?:\.\d+)?)\s*(wei|gwei|phrs|eth)?$/i.exec(s.trim());
+  const m = /^(\d+(?:\.\d+)?)\s*(wei|gwei|pros|phrs|eth)?$/i.exec(s.trim());
   if (!m) throw new UsageError(`${what}: not an amount: ${s}`);
-  const decimals = { wei: 0, gwei: 9, phrs: 18, eth: 18 }[(m[2] ?? 'wei').toLowerCase() as 'wei'];
+  const decimals = { wei: 0, gwei: 9, pros: 18, phrs: 18, eth: 18 }[(m[2] ?? 'wei').toLowerCase() as 'wei'];
   const [int, frac = ''] = m[1].split('.');
   if (frac.length > decimals) throw new UsageError(`${what}: too many decimals for ${m[2] ?? 'wei'}`);
   const v = BigInt(int + frac.padEnd(decimals, '0'));
@@ -239,9 +239,9 @@ async function cmdDoctor(c: Ctx, expected: bigint): Promise<number> {
     try {
       const bal = BigInt((await c.req('eth_getBalance', [addr, 'latest'])) as string);
       const nonce = BigInt((await c.req('eth_getTransactionCount', [addr, 'latest'])) as string);
-      const state = `address ${addr}, balance ${formatEther(bal)} PHRS, nonce ${nonce}`;
-      if (bal === 0n && nonce === 0n) line(false, name, `${state}: not activated; the node rejects it (errcode 80004). Send it a little PHRS or one ordinary tx first.`);
-      else if (name === 'LK_DEPLOYER_KEY' && bal === 0n) line(false, name, `${state}: no PHRS to deploy and fund the guard`);
+      const state = `address ${addr}, balance ${formatEther(bal)} PROS, nonce ${nonce}`;
+      if (bal === 0n && nonce === 0n) line(false, name, `${state}: not activated; the node rejects it (errcode 80004). Send it a little PROS or one ordinary tx first.`);
+      else if (name === 'LK_DEPLOYER_KEY' && bal === 0n) line(false, name, `${state}: no PROS to deploy and fund the guard`);
       else line(true, name, state);
     } catch (e) {
       line(false, name, `address ${addr}: could not read its balance (${(e as Error).message.split('\n')[0]})`);

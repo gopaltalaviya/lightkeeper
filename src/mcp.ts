@@ -64,7 +64,7 @@ const TX_PARAMS: Record<string, Param> = {
   to: { kind: 'address', required: true, description: 'Contract the sponsored call goes to.' },
   payer: { kind: 'address', required: true, description: 'Sponsor contract that implements willPay and pays the fee.' },
   data: { kind: 'hex', description: 'Calldata of the call (0x-prefixed hex). Default: empty.' },
-  value: { kind: 'amount', description: 'Value sent with the call, paid by the sender: wei, or with a suffix such as 2gwei or 0.5phrs. Default 0.' },
+  value: { kind: 'amount', description: 'Value sent with the call, paid by the sender: wei, or with a suffix such as 2gwei or 0.5pros. Default 0.' },
   payerData: { kind: 'hex', flag: 'payer-data', description: 'Sponsor voucher (payer_data). When set, gas and maxFee must be the values the voucher was issued for.' },
   gas: { kind: 'uint', description: 'Fixed gasLimit. Default: sized from the simulation (body + willPay + overhead, x 1.2).' },
   maxFee: { kind: 'amount', flag: 'max-fee', description: 'max_fee_per_gas. Default: 2 x base fee + tip.' },
@@ -139,7 +139,7 @@ const PATTERNS = {
   address: /^0x[0-9a-fA-F]{40}$/,
   hash: /^0x[0-9a-fA-F]{64}$/,
   hex: /^0x(?:[0-9a-fA-F]{2})*$/,
-  amount: /^\d{1,78}(?:\.\d{1,18})?(?:wei|gwei|phrs)?$/i,
+  amount: /^\d{1,78}(?:\.\d{1,18})?(?:wei|gwei|pros|phrs)?$/i,
   uint: /^\d{1,78}$/,
 };
 
@@ -192,7 +192,7 @@ function scalar(name: string, p: Param, v: unknown): string {
       return v;
     case 'amount': {
       const n = typeof v === 'number' ? wholeNumber(v) : typeof v === 'string' && PATTERNS.amount.test(v) ? v : undefined;
-      if (n === undefined) throw bad('an amount in wei, or with a suffix such as 2gwei or 0.5phrs');
+      if (n === undefined) throw bad('an amount in wei, or with a suffix such as 2gwei or 0.5pros');
       return n;
     }
     case 'uint': {

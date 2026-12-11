@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeErrorResult, keccak256, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { main, type CliDeps } from '../src/cli.ts';
+import { main, parseAmount, type CliDeps } from '../src/cli.ts';
 import { guardErrorsAbi } from '../src/guard-abi.ts';
 import { decodeSponsoredTx, recoverSender } from '../src/tx.ts';
 import { decodePayerData } from '../src/voucher.ts';
@@ -129,7 +129,7 @@ describe('lk CLI', () => {
       const d = deps(world(), env);
       expect(await main(['doctor'], d)).toBe(0);
       const text = d.out.join('\n');
-      expect(text).toMatch(/PASS\s+LK_KEY_C\s.*balance 1 PHRS, nonce 3/);
+      expect(text).toMatch(/PASS\s+LK_KEY_C\s.*balance 1 PROS, nonce 3/);
       for (const key of Object.values(env)) expect(text).not.toContain(key.slice(2));
     });
 
@@ -139,10 +139,10 @@ describe('lk CLI', () => {
       expect(d.out.join('\n')).toMatch(/FAIL\s+LK_KEY_C\s.*not activated.*80004/);
     });
 
-    it('fails when the deployer has no PHRS to deploy and fund with', async () => {
+    it('fails when the deployer has no PROS to deploy and fund with', async () => {
       const d = deps(world({ accounts: { [a(env.LK_DEPLOYER_KEY)]: { balance: 0n, nonce: 5n } } }), env);
       expect(await main(['doctor'], d)).toBe(1);
-      expect(d.out.join('\n')).toMatch(/FAIL\s+LK_DEPLOYER_KEY\s.*no PHRS/);
+      expect(d.out.join('\n')).toMatch(/FAIL\s+LK_DEPLOYER_KEY\s.*no PROS/);
     });
 
     it('never calls a local RPC (anvil) the live testnet, even with the same chain id', async () => {
@@ -330,3 +330,19 @@ describe('lk CLI', () => {
   });
 });
 
+
+describe('parseAmount', () => {
+  it('reads wei, gwei and the native token PROS (phrs and eth are 18-decimal aliases)', () => {
+    expect(parseAmount('7', 'x')).toBe(7n);
+    expect(parseAmount('2gwei', 'x')).toBe(2_000_000_000n);
+    expect(parseAmount('0.5pros', 'x')).toBe(500_000_000_000_000_000n);
+    expect(parseAmount('0.5 PROS', 'x')).toBe(500_000_000_000_000_000n);
+    expect(parseAmount('0.5phrs', 'x')).toBe(500_000_000_000_000_000n);
+    expect(parseAmount('1eth', 'x')).toBe(1_000_000_000_000_000_000n);
+  });
+  it('refuses unknown units, wei fractions and too many decimals', () => {
+    expect(() => parseAmount('1btc', 'x')).toThrow(/not an amount/);
+    expect(() => parseAmount('1.5', 'x')).toThrow(/too many decimals for wei/);
+    expect(() => parseAmount('0.0000000001gwei', 'x')).toThrow(/too many decimals/);
+  });
+});

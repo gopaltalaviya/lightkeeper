@@ -349,6 +349,8 @@ A sponsored request can fail in three ways, and the proof keeps them apart:
 | The sponsor declines in `willPay` | status 0 | **the sender** | unchanged |
 | The sponsor approves and the app call reverts | status 0 | the sponsor | **used** |
 
+The decline row is what Atlantic did with ChallengeSponsor, whose `willPay` returns false (proof cases `c-spoofs-a` to `a-gas-over-cap`). The sponsored-transaction spec says a failed payer authorization makes the transaction invalid, with no receipt and no fee; the observed behaviour differs, so the kit follows the chain. A `willPay` that reverts instead of returning false (as GuardedSponsor's does) has not been tested on Atlantic yet.
+
 The last two both have status 0, so the receipt alone cannot tell them apart. The proof reads the sender's balance at blocks N-1 and N: if the sender paid, the sponsor declined. It then fails the case if a declined request moved the quota, or if a reverted app call did not. `lk attribute` applies the same rule, so a declined request is never counted against the sponsor's vault.
 
 ### Result on Atlantic

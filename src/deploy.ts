@@ -3,7 +3,7 @@
  * the chain already has the wanted state, so a failed run can simply be re-run with `guard` set.
  *
  * Order matters on Pharos: a new vault has max_gasprice P = 0 and the node admits a sponsored tx only if
- * max_fee_per_gas <= P, so P is set before funding; funding locks PHRS in the SponsorRegistry.
+ * max_fee_per_gas <= P, so P is set before funding; funding locks PROS in the SponsorRegistry.
  */
 import { readFileSync } from 'node:fs';
 import {
@@ -126,7 +126,7 @@ export async function deployGuard(
   if (plan.vaultMaxGasPrice < plan.limits.maxFeePerGas) {
     log(`note: vault max_gasprice ${plan.vaultMaxGasPrice} is below the guard's fee cap ${plan.limits.maxFeePerGas}; txs above it are refused by the node`);
   }
-  const chain: Chain = { id: Number(chainId), name: `chain-${chainId}`, nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [] } } };
+  const chain: Chain = { id: Number(chainId), name: `chain-${chainId}`, nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [] } } };
   const account = privateKeyToAccount(key);
   const pub = createPublicClient({ chain, transport });
   const wallet = createWalletClient({ account, chain, transport });

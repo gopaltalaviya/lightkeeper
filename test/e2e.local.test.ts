@@ -7,7 +7,7 @@
  * Runs when anvil and the contract artifacts exist; LK_ANVIL=0 skips it. Keys are anvil's public dev keys.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -60,7 +60,7 @@ describe.skipIf(!enabled)('local end-to-end: deploy, configure, check, prove (dr
         await new Promise((r) => setTimeout(r, 200));
       }
     }
-    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
     const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
     const deploy = async (name: string) => {
       const a = loadArtifact('.', 'LocalDev.sol', name);
@@ -121,7 +121,7 @@ describe.skipIf(!enabled)('local end-to-end: deploy, configure, check, prove (dr
   });
 
   it('refuses when an account that must have no role is allowlisted on-chain (resume)', async () => {
-    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
     const w = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
     const pub = createPublicClient({ transport: http(RPC) });
     const g = parseAbi(['function setAllowlisted(address,bool)']);
@@ -181,6 +181,16 @@ describe.skipIf(!enabled)('local end-to-end: deploy, configure, check, prove (dr
     const c = cli();
     expect(await main(['preflight', '--sender', ADDR.C, '--to', app, '--data', data, '--payer', guard], c.deps)).toBe(1);
     expect(c.out.join('\n')).toMatch(/NotAuthorized/);
+
+    // the console's hero terminal claims to be a local run: every output line it shows must be one this
+    // CLI really prints (numbers masked, since fees and gas differ per chain), so it cannot drift or be invented
+    const mask = (s: string) => s.replace(/0x[0-9a-fA-F]+/g, 'H').replace(/\d+/g, 'N').trim();
+    const real = new Set([...a.out, ...c.out].flatMap((s) => s.split('\n')).map(mask));
+    const page = readFileSync('web/index.html', 'utf8');
+    const term = page.slice(page.indexOf('const TERM = ['), page.indexOf('];', page.indexOf('const TERM = [')));
+    const shown = [...term.matchAll(/\['(pass|fail|mute|out)', '((?:[^'\\]|\\.)*)'\]/g)].map((m) => m[2]);
+    expect(shown.length).toBeGreaterThan(8);
+    for (const line of shown) expect(real.has(mask(line)), `page line not printed by lk preflight: ${line}`).toBe(true);
   });
 
   it('boundary proof (dry run): every case is predicted exactly as its boundary expects, with the right reason', async () => {

@@ -49,7 +49,7 @@ const K = {
 } as const satisfies Record<string, Hex>;
 const ADDR = Object.fromEntries(Object.entries(K).map(([n, k]) => [n, privateKeyToAccount(k).address])) as Record<keyof typeof K, Address>;
 
-const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PHRS', symbol: 'PHRS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
 const pub = createPublicClient({ chain, transport: http(RPC) });
 const wallet = (k: Hex) => createWalletClient({ account: privateKeyToAccount(k), chain, transport: http(RPC) });
 const rpc = (method: string, params: unknown[] = []) => httpRequest(RPC, { timeoutMs: 10_000 })(method, params);
@@ -69,7 +69,8 @@ function run(script: string, args: string[], env: Record<string, string> = {}) {
 
 const deployEnv = () => ({ LK_RPC: RPC, LK_REGISTRY: registry, LK_CHAIN_ID: String(CHAIN_ID) });
 
-describe.skipIf(!enabled)('deep local tests (anvil)', () => {
+// each test spawns real tsx processes; run() lets a process take up to 60 s, so the test may too (the 5 s default flaked under load)
+describe.skipIf(!enabled)('deep local tests (anvil)', { timeout: 60_000 }, () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'lk-deep-'));
     anvil = spawn(ANVIL, ['--port', String(PORT), '--chain-id', String(CHAIN_ID), '--silent'], { stdio: 'ignore' });
@@ -171,7 +172,7 @@ describe.skipIf(!enabled)('deep local tests (anvil)', () => {
     it('resume with a key that does not own the guard: exits 1 and sends nothing', async () => {
       const before = await pub.getTransactionCount({ address: ADDR.E });
       const r = run('scripts/deploy-guard.ts', [...args(), '--guard', guard], { ...deployEnv(), LK_DEPLOYER_KEY: K.E });
-      expect(r.code).toBe(1);
+      expect(r.code, r.out).toBe(1);
       expect(r.out).toMatch(/owner is .* not the deployer key/);
       expect(await pub.getTransactionCount({ address: ADDR.E })).toBe(before);
     });
@@ -265,8 +266,15 @@ describe.skipIf(!enabled)('deep local tests (anvil)', () => {
 
     it('an unknown --only case id exits non-zero', () => {
       const r = run('scripts/prove.ts', ['--config', join(dir, 'proof.config.json'), '--state', join(dir, 'other.json'), '--out', join(dir, 'x.md'), '--only', 'no-such-case'], deployEnv());
-      expect(r.code).not.toBe(0);
+      // exactly 1: a crash on exit (e.g. Windows libuv abort, 0xC0000409) must not pass as "non-zero"
+      expect(r.code, r.out).toBe(1);
       expect(r.out).toMatch(/no-such-case/);
+    });
+
+    it('an RPC on another chain id exits 1 after reading it, not with a crash', () => {
+      const r = run('scripts/prove.ts', ['--config', join(dir, 'proof.config.json'), '--state', join(dir, 'other2.json'), '--out', join(dir, 'y.md')], { ...deployEnv(), LK_CHAIN_ID: '1' });
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/on chain id 688689, expected 1; refusing to run/);
     });
 
     it('a missing config file exits 1 with a hint', () => {

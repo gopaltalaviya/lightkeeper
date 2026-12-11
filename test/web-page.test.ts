@@ -3,6 +3,7 @@
  * script looks up exists, accessible names and focus, and text contrast that meets WCAG AA in both themes.
  */
 import { readFileSync } from 'node:fs';
+import { toFunctionSelector } from 'viem';
 import { describe, expect, it } from 'vitest';
 
 const html = readFileSync('web/index.html', 'utf8');
@@ -25,6 +26,52 @@ const contrast = (a: string, b: string) => {
 };
 
 describe('console page', () => {
+  it('every selector the console calls is the keccak of the getter it means', () => {
+    const block = script.slice(script.indexOf('const S = {'), script.indexOf('};', script.indexOf('const S = {')));
+    const S = Object.fromEntries([...block.matchAll(/(\w+):\s*'(0x[0-9a-f]{8})'/g)].map((m) => [m[1], m[2]]));
+    const signatures: Record<string, string> = {
+      locked: 'lockedBalanceOf(address)', withdrawal: 'withdrawalOf(address)', maxGasPrice: 'maxGasPriceOf(address)',
+      owner: 'owner()', paused: 'paused()', limits: 'limits()', allowlisted: 'allowlisted(address)', budgets: 'budgets(address)',
+      poolUsed: 'poolWeiUsed()', poolStart: 'poolPeriodStart()', voucherSigner: 'voucherSigner()', pqRoot: 'pqRoot()', blocked: 'blocked(address)',
+      remainingBudget: 'remainingBudgetWei(address)',
+    };
+    expect(Object.keys(S).sort()).toEqual(Object.keys(signatures).sort());
+    for (const [k, sig] of Object.entries(signatures)) expect(S[k], k).toBe(toFunctionSelector(sig));
+  });
+
+  it('the workflow replay uses the recorded Atlantic proof: real case ids, quota and gas from proof-state.json', () => {
+    const state = JSON.parse(readFileSync('proof-state.json', 'utf8')) as { results: { id: string; outcome: string; gasUsed?: string; quota?: Record<string, { before: string; after: string }> }[] };
+    const block = script.slice(script.indexOf('const SCEN = {'), script.indexOf('const ORDER ='));
+    const SCEN = new Function(`${block}; return SCEN;`)() as Record<string, { proof: string; quota: number; paid: number; vault: number; steps: [number, string, string][] }>;
+    expect(Object.keys(SCEN)).toEqual(['valid', 'spoof', 'overcap', 'revert']);
+    for (const sc of Object.values(SCEN)) {
+      const r = state.results.find((x) => x.id === sc.proof);
+      expect(r, sc.proof).toBeDefined();
+      const q = Object.values(r!.quota ?? {})[0];
+      expect(sc.quota, `${sc.proof} quota`).toBeCloseTo(Number(BigInt(q.before) - BigInt(q.after)) / 1e18, 12);
+      if (r!.outcome === 'rejected') expect([sc.vault, sc.quota], `${sc.proof}: a decline costs the vault and quota nothing`).toEqual([0, 0]);
+      const gasLine = sc.steps.map((s) => s[2]).join(' ').match(/gas used ([\d,]+)/);
+      if (gasLine) expect(gasLine[1].replace(/,/g, '')).toBe(r!.gasUsed);
+    }
+    expect(html).not.toMatch(/Live workflow/);
+  });
+
+  it('a skipped workflow gate does not reuse the skip-link class (it would get the link\'s position and background)', () => {
+    expect(css).toMatch(/^\.skip \{/m);
+    expect(script).not.toMatch(/classList\.(add|remove|toggle)\('skip'/);
+    expect(css).not.toMatch(/\.gate\.skip\b/);
+  });
+
+  it('names the native token PROS, as Atlantic does', () => {
+    expect(html).not.toMatch(/PHRS/);
+    expect(html).toMatch(/PROS locked/);
+  });
+
+  it('reads a plain sponsor\'s remaining budget when it is not a GuardedSponsor', () => {
+    expect(script).toMatch(/S\.remainingBudget \+ pad\(a\)/);
+    expect(script).toMatch(/remaining/);
+  });
+
   it('loads nothing from another origin (no CDN, fonts or trackers)', () => {
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href="https?:/i);

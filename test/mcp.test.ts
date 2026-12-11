@@ -157,6 +157,16 @@ describe('MCP server: protocol', () => {
     expect(toArgv(send, { ...TX, timeoutSeconds: 300 })).toContain('--timeout=300');
     expect(() => toArgv(send, { ...TX, timeoutSeconds: 301 })).toThrow(/at most 300/);
   });
+
+  it('amounts take the native token suffix pros (phrs still accepted), and the help names pros', () => {
+    const send = TOOLS.find((t) => t.name === 'lk_send_gasless')!;
+    expect(toArgv(send, { ...TX, value: '0.5pros' })).toContain('--value=0.5pros');
+    expect(toArgv(send, { ...TX, value: '0.5PHRS' })).toContain('--value=0.5PHRS');
+    expect(() => toArgv(send, { ...TX, value: '0.5btc' })).toThrow(/0\.5pros/);
+    expect(send.params.value.description).toMatch(/0\.5pros/);
+    const shown = TOOLS.flatMap((t) => [t.description, ...Object.values(t.params).map((p) => p.description)]).join('\n');
+    expect(shown).not.toMatch(/phrs/i);
+  });
 });
 
 describe('MCP server: tools', () => {

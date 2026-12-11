@@ -858,4 +858,198 @@ contract GuardedSponsorTest is TestBase {
         vm.expectRevert(GuardedSponsor.VoucherReplayed.selector);
         sponsor.adminExec(ok, dl, sig2);
     }
+
+    // ------------------------------------------------------------ context shape
+    function test_rejectsContextForAnotherChain() public {
+        PaymentContext memory ctx = bumpCtx(A, "");
+        ctx.chainId = block.chainid + 1;
+        vm.expectRevert(GuardedSponsor.WrongChain.selector);
+        pay(A, ctx);
+    }
+
+    function test_rejectsBatchesAndEmptyCallLists() public {
+        PaymentContext memory ctx = bumpCtx(A, "");
+        Call[] memory two = new Call[](2);
+        two[0] = ctx.calls[0];
+        two[1] = ctx.calls[0];
+        ctx.calls = two;
+        vm.expectRevert(GuardedSponsor.OneCallOnly.selector);
+        pay(A, ctx);
+        ctx.calls = new Call[](0);
+        vm.expectRevert(GuardedSponsor.OneCallOnly.selector);
+        pay(A, ctx);
+    }
+
+    function test_calldataShorterThanASelectorMatchesNoRule() public {
+        // a 0-3 byte call has no selector; it is looked up as 0x00000000, which no rule enables
+        PaymentContext memory ctx = ctxFor(A, address(app), hex"aabbcc", 100_000, 2 gwei, 0, "");
+        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.TargetNotAllowed.selector, address(app), bytes4(0)));
+        pay(A, ctx);
+    }
+
+    // ------------------------------------------------------------ disabled schemes and unknown scheme
+    function test_ecdsaVouchersRefusedOnceSignerCleared() public {
+        PaymentContext memory ctx = bumpCtx(C, "");
+        ctx.payerData = ecdsaPayerData(ctx, voucher(0, 70), SIGNER_PK);
+        vm.prank(owner);
+        sponsor.setVoucherSigner(address(0));
+        vm.expectRevert(GuardedSponsor.NotAuthorized.selector);
+        pay(C, ctx);
+    }
+
+    function test_wotsVouchersRefusedOnceRootCleared() public {
+        PaymentContext memory ctx = bumpCtx(C, "");
+        ctx.payerData = wotsPayerData(ctx, voucher(0, 1));
+        vm.prank(owner);
+        sponsor.setPqRoot(bytes32(0), bytes32(0), 0);
+        vm.expectRevert(GuardedSponsor.NotAuthorized.selector);
+        pay(C, ctx);
+    }
+
+    function test_rejectsUnknownScheme() public {
+        PaymentContext memory ctx = bumpCtx(C, "");
+        ctx.payerData = abi.encode(uint8(3), voucher(0, 71), new bytes(65));
+        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.UnknownScheme.selector, uint8(3)));
+        pay(C, ctx);
+    }
+
+    // ------------------------------------------------------------ ECDSA signature encoding
+    uint256 constant SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
+
+    function signedParts(PaymentContext memory ctx, GuardedSponsor.Voucher memory v)
+        internal
+        view
+        returns (uint8 vv, bytes32 r, bytes32 s)
+    {
+        return vm.sign(SIGNER_PK, sponsor.voucherDigest(ctx, ctx.calls[0], v));
+    }
+
+    function test_ecdsaCompactRecoveryIdAccepted() public {
+        // v given as 0/1 instead of 27/28 is the same signature and must verify
+        PaymentContext memory ctx = bumpCtx(C, "");
+        GuardedSponsor.Voucher memory v = voucher(0, 72);
+        (uint8 vv, bytes32 r, bytes32 s) = signedParts(ctx, v);
+        ctx.payerData = abi.encode(uint8(1), v, abi.encodePacked(r, s, vv - 27));
+        assertTrue(pay(C, ctx), "compact v accepted");
+    }
+
+    function test_ecdsaHighSMalleatedSignatureRejected() public {
+        // (r, n - s, flipped v) recovers the same signer; only the low-s form is accepted
+        PaymentContext memory ctx = bumpCtx(C, "");
+        GuardedSponsor.Voucher memory v = voucher(0, 73);
+        (uint8 vv, bytes32 r, bytes32 s) = signedParts(ctx, v);
+        bytes32 highS = bytes32(SECP256K1_N - uint256(s));
+        ctx.payerData = abi.encode(uint8(1), v, abi.encodePacked(r, highS, vv == 27 ? uint8(28) : uint8(27)));
+        vm.expectRevert(GuardedSponsor.BadSignature.selector);
+        pay(C, ctx);
+        ctx.payerData = abi.encode(uint8(1), v, abi.encodePacked(r, s, vv));
+        assertTrue(pay(C, ctx), "low-s form of the same signature accepted");
+    }
+
+    function test_ecdsaMalformedSignaturesRejected() public {
+        PaymentContext memory ctx = bumpCtx(C, "");
+        GuardedSponsor.Voucher memory v = voucher(0, 74);
+        (uint8 vv, bytes32 r, bytes32 s) = signedParts(ctx, v);
+        bytes[4] memory bad = [
+            abi.encodePacked(r, s), // 64 bytes
+            abi.encodePacked(r, s, vv, uint8(0)), // 66 bytes
+            abi.encodePacked(r, s, uint8(29)), // v out of range
+            abi.encodePacked(bytes32(0), s, vv) // r = 0: ecrecover returns the zero address
+        ];
+        for (uint256 i; i < bad.length; ++i) {
+            ctx.payerData = abi.encode(uint8(1), v, bad[i]);
+            vm.expectRevert(GuardedSponsor.BadSignature.selector);
+            pay(C, ctx);
+        }
+    }
+
+    // ------------------------------------------------------------ WOTS signature encoding
+    function test_wotsLeafAbove32BitsRejectedNotTruncated() public {
+        // leaf 2^32 would truncate to leaf 0, whose signature is valid: it must be refused, not accepted
+        PaymentContext memory ctx = bumpCtx(C, "");
+        GuardedSponsor.Voucher memory v = voucher(0, 0);
+        (bytes32[67] memory chains, bytes32[] memory path) = pq.sign(0, sponsor.voucherDigest(ctx, ctx.calls[0], v));
+        ctx.payerData = abi.encode(uint8(2), v, abi.encode(WideWotsSig(uint256(1) << 32, chains, path)));
+        vm.expectRevert(GuardedSponsor.BadSignature.selector);
+        pay(C, ctx);
+        ctx.payerData = abi.encode(uint8(2), v, abi.encode(WideWotsSig(0, chains, path)));
+        assertTrue(pay(C, ctx), "the same signature with leaf 0 accepted");
+    }
+
+    function test_wotsAuthPathLongerThanMaxHeightRejected() public {
+        PaymentContext memory ctx = bumpCtx(C, "");
+        GuardedSponsor.Voucher memory v = voucher(0, 0);
+        (bytes32[67] memory chains,) = pq.sign(0, sponsor.voucherDigest(ctx, ctx.calls[0], v));
+        ctx.payerData = abi.encode(uint8(2), v, abi.encode(WideWotsSig(0, chains, new bytes32[](33))));
+        vm.expectRevert(GuardedSponsor.BadSignature.selector);
+        pay(C, ctx);
+        // a forged length of 2^256-1 must be a typed rejection, not an arithmetic panic on pLen * 32
+        bytes memory sig = abi.encode(WideWotsSig(0, chains, new bytes32[](0)));
+        assembly {
+            mstore(add(sig, 2272), not(0)) // length word: data offset 32 + outer offset word 32 + 69 head words
+        }
+        ctx.payerData = abi.encode(uint8(2), v, sig);
+        vm.expectRevert(GuardedSponsor.BadSignature.selector);
+        pay(C, ctx);
+    }
+
+    // ------------------------------------------------------------ admin roots
+    function test_adminExecRefusedWhenAdminRootCleared() public {
+        vm.prank(owner);
+        sponsor.setAdminRoot(bytes32(0), bytes32(0), 0); // allowed while the classical owner exists
+        bytes memory op = abi.encodeCall(GuardedSponsor.setAllowlisted, (C, true));
+        uint64 dl = soon();
+        GuardedSponsor.WotsSig memory s = adminSig(op, 0, dl);
+        vm.expectRevert(GuardedSponsor.NotAuthorized.selector);
+        sponsor.adminExec(op, dl, s);
+        assertTrue(!sponsor.allowlisted(C), "op not applied");
+    }
+
+    function test_adminRootHeightAboveMaxRejected() public {
+        vm.prank(owner);
+        vm.expectRevert(GuardedSponsor.BadTreeHeight.selector);
+        sponsor.setAdminRoot(bytes32(uint256(1)), bytes32(uint256(2)), 33);
+    }
+
+    function test_renounceRefusedWithoutAdminTree() public {
+        // adminExec cannot reach this with no tree (it needs a nonzero root); the guard is checked
+        // directly as the contract calling itself, the only caller renounce accepts
+        vm.prank(owner);
+        sponsor.setAdminRoot(bytes32(0), bytes32(0), 0);
+        vm.prank(address(sponsor));
+        vm.expectRevert(GuardedSponsor.BadAdminRoot.selector);
+        sponsor.renounceToPostQuantum();
+        assertTrue(sponsor.owner() == owner, "owner kept");
+    }
+
+    // ------------------------------------------------------------ ether out
+    function test_sweepRefusesZeroOrRejectingRecipient() public {
+        vm.deal(address(sponsor), 1 ether);
+        vm.startPrank(owner);
+        vm.expectRevert(bytes("zero recipient"));
+        sponsor.sweep(payable(address(0)));
+        vm.expectRevert(bytes("transfer failed"));
+        sponsor.sweep(payable(address(app))); // Counter has no receive or fallback
+        vm.stopPrank();
+        assertEq(address(sponsor).balance, 1 ether, "nothing left the guard");
+    }
+
+    function test_claimWithdrawRevertsWhenRecipientRejectsEther() public {
+        MockRegistry reg = guardOnMockRegistry();
+        vm.deal(address(this), 1 ether);
+        sponsor.fund{value: 1 ether}();
+        vm.startPrank(owner);
+        sponsor.requestWithdraw(0.4 ether);
+        vm.expectRevert(bytes("transfer failed"));
+        sponsor.claimWithdraw(payable(address(app)));
+        vm.stopPrank();
+        assertEq(reg.withdrawalOf(address(sponsor)), 0.4 ether, "claim rolled back, still pending");
+    }
+}
+
+/// @dev WotsSig with a full-width leaf word, to encode leaf values that do not fit in uint32.
+struct WideWotsSig {
+    uint256 leafIndex;
+    bytes32[67] chains;
+    bytes32[] authPath;
 }

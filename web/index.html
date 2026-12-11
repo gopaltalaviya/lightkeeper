@@ -130,7 +130,7 @@ h2 { font-size: clamp(28px, 3.6vw, 40px); letter-spacing: -.035em; line-height: 
 .gate.fail b { color: var(--bad); }
 .gate.warn .g { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); animation: shake .45s; }
 .gate.warn b { color: var(--warn); }
-.gate.skip { opacity: .35; }
+.gate.skipped { opacity: .35; }
 .gate .mark { position: absolute; right: -6px; top: -6px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 11px var(--mono); color: var(--bg); transform: scale(0); transition: transform .35s cubic-bezier(.3,1.6,.5,1); }
 .gate.pass .mark { background: var(--ok); transform: scale(1); }
 .gate.fail .mark { background: var(--bad); transform: scale(1); }
@@ -485,8 +485,8 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       </div>
     </div>
     <div class="scene" id="sceneBox">
-      <div class="scene-chips"><span><i class="ok"></i>sender pays 0</span><span><i class="warn"></i>sponsor pays the fee</span><span><i class="bad"></i>abuse is refused before it costs anything</span></div>
-      <svg id="scene" viewBox="0 0 520 430" role="img" aria-label="Animated diagram: senders send sponsored transactions; the Lightkeeper guard lets valid calls through to the app, paid from the sponsor vault, and refuses abuse at no cost">
+      <div class="scene-chips"><span><i class="ok"></i>sender pays 0</span><span><i class="warn"></i>sponsor pays the fee</span><span><i class="bad"></i>abuse is refused at no cost to the sponsor</span><span><em class=ex>illustrative numbers</em></span></div>
+      <svg id="scene" viewBox="0 0 520 430" role="img" aria-label="Animated diagram: senders send sponsored transactions; the Lightkeeper guard lets valid calls through to the app, paid from the sponsor vault, and refuses abuse at no cost to the sponsor (illustrative numbers)">
         <defs>
           <radialGradient id="beamG" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(265 181) scale(330)"><stop offset="0" class="bs1"/><stop offset="1" class="bs2"/></radialGradient>
           <radialGradient id="haloG"><stop offset="0" class="hs1"/><stop offset="1" class="hs2"/></radialGradient>
@@ -507,12 +507,12 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
         <circle class="lamp" cx="265" cy="181" r="5"/>
         <g class="node " id="nA" transform="translate(44 70)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">A</text><text class="r2" text-anchor="middle" dy="36">allowlisted</text></g><g class="node " id="nB" transform="translate(44 160)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">B</text><text class="r2" text-anchor="middle" dy="36">allowlisted</text></g><g class="node " id="nC" transform="translate(44 250)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">C</text><text class="r2" text-anchor="middle" dy="36">no role</text></g><g class="node X" id="nX" transform="translate(44 340)"><circle class="pulse" r="20"/><circle r="20"/><text class="l" text-anchor="middle" dy="5">?</text><text class="r2" text-anchor="middle" dy="36">attacker</text></g>
         <g class="box" id="bApp" transform="translate(410 62)"><rect width="100" height="66" rx="12"/><text class="t" x="12" y="22">App</text><text class="s" x="12" y="40">store(x)</text><text class="v" id="sApp" x="12" y="56">–</text></g>
-        <g class="box" id="bVault" transform="translate(410 282)"><rect width="100" height="66" rx="12"/><text class="t" x="12" y="22">Sponsor vault</text><text class="v big3" id="sVault" x="12" y="44">2.000000</text><text class="s" x="12" y="58">PHRS locked</text></g>
+        <g class="box" id="bVault" transform="translate(410 282)"><rect width="100" height="66" rx="12"/><text class="t" x="12" y="22">Sponsor vault</text><text class="v big3" id="sVault" x="12" y="44">2.000000</text><text class="s" x="12" y="58">PROS locked</text></g>
         <g id="fx"></g>
         <g class="stats" transform="translate(0 404)">
           <text x="18">sponsored <tspan id="sOk" class="sv">0</tspan></text>
           <text x="150">blocked <tspan id="sNo" class="sv">0</tspan></text>
-          <text x="276">paid for attacks <tspan class="sv ok">0 PHRS</tspan></text>
+          <text x="276">paid for attacks <tspan class="sv ok">0 PROS</tspan></text>
         </g>
       </svg>
     </div>
@@ -545,7 +545,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
         <div class="panel term" data-p="1">
           <div class="term-bar"><i></i><i></i><i></i><span>lk monitor</span><em class=ex>illustrative</em></div>
           <div class="pbody">
-            <div class="mon-top"><div><div class="lbl">Vault locked</div><div class="v"><span id="mVault">1.996420</span><small>PHRS</small></div></div><span class="pill ok">● healthy</span></div>
+            <div class="mon-top"><div><div class="lbl">Vault locked</div><div class="v"><span id="mVault">1.996420</span><small>PROS</small></div></div><span class="pill ok">● healthy</span></div>
             <svg class="spark" id="spark" viewBox="0 0 300 92" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="sparkFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path class="ar" id="sparkA"/><path class="ln2" id="sparkL"/></svg>
             <div class="mon-stats"><div><span>Runway</span><b>214 h</b></div><div><span>Burn / h</span><b>0.0093</b></div><div><span>Calls / 10 min</span><b id="mCalls">41</b></div></div>
             <div class="qrow"><span class="who A">A</span><div class="meter"><i data-q="35"></i></div><b>7 / 20</b></div>
@@ -578,9 +578,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
   <div class="wrap">
     <div class="sec-head">
       <div>
-        <div class="kicker">Live workflow</div>
+        <div class="kicker">Workflow, as recorded on Atlantic</div>
         <h2>One sponsored call, five gates.</h2>
-        <p class="sub">The sender signs a type 0x53 transaction and pays nothing. Watch it cross every gate Lightkeeper checks before sending, and see exactly where an attack is stopped and who pays.</p>
+        <p class="sub">Four calls from the recorded Atlantic proof run against ChallengeSponsor, replayed gate by gate. Every amount is from a confirmed receipt: see where a request is stopped and who pays.</p>
       </div>
     </div>
     <div class="sim" id="sim">
@@ -601,9 +601,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <div class="sim-bottom">
         <div class="sim-log" id="simLog" aria-live="polite"></div>
         <div class="ledger">
-          <div class="row"><span>Sponsor vault</span><b id="lgVault">2.000000</b></div>
-          <div class="row"><span>Sender quota</span><b id="lgQuota">0 / 20</b></div>
-          <div class="row"><span>Sender paid</span><b id="lgPaid">0 PHRS</b></div>
+          <div class="row"><span>Vault paid</span><b id="lgVault">0 PROS</b></div>
+          <div class="row"><span>Sender quota used</span><b id="lgQuota">0 PROS</b></div>
+          <div class="row"><span>Sender paid</span><b id="lgPaid">0 PROS</b></div>
           <div class="verdict" id="lgVerdict">Starting…</div>
         </div>
       </div>
@@ -725,6 +725,7 @@ const call = (to, data, block = 'latest') => rpc('eth_call', [{ to, data }, bloc
 const S = { // selectors (keccak of the signature, first 4 bytes)
   locked: '0x59355736', withdrawal: '0x14bf9d2b', maxGasPrice: '0xf96f3820', owner: '0x8da5cb5b', paused: '0x5c975abb', limits: '0x860aefcf',
   allowlisted: '0x03f45d41', budgets: '0x147e7e66', poolUsed: '0x6b09a5d3', poolStart: '0x7caf5865', voucherSigner: '0x88f4c137', pqRoot: '0x229de4cf', blocked: '0xe5962195',
+  remainingBudget: '0x41c354d9',
 };
 const SPONSORED = '0x8da1bc9cbc3a5d4c389cc4c9efdc6239dcb9e850cf23c70c29f1f6732f4f1d42';
 
@@ -747,21 +748,28 @@ async function heartbeat() {
 }
 
 /* ---------- terminal animation (example output) ---------- */
-const TERM = [ // a real run against a local chain (anvil); A is allowlisted, C has no role
-  ['p', '$ LK_SENDER_KEY=$KEY_A lk preflight --to $APP --data store(1) --payer $SPONSOR'],
-  ['pass', 'PASS  fees       base fee 410322031, effective price <= 820644062'],
-  ['pass', 'PASS  activation nonce 0, balance 10000 PHRS'],
-  ['pass', 'PASS  vault      locked 2 PHRS, no pending withdrawal'],
-  ['pass', 'PASS  vault-gasprice max_fee_per_gas 820644062 <= vault max_gasprice 10 gwei'],
+// Verbatim output of the current lk preflight on a local anvil chain (npm run deploy -- --app example
+// --accounts A,B,C --fund 2 PROS, then preflight store(1) for A and C); addresses replaced by $NAMES.
+// C is shown from vault-gasprice on: its first three lines are the same as A's, and its sizing line is cut.
+// test/e2e.local.test.ts fails if any line here stops matching what the CLI prints.
+const TERM = [
+  ['p', '$ LK_SENDER_KEY=$KEY_A lk preflight --to $APP --data $STORE_1 --payer $SPONSOR'],
+  ['pass', 'PASS  fees       base fee 411095533, effective price <= 822191066'],
+  ['pass', 'PASS  activation nonce 0, balance 10000000000000000000000'],
+  ['pass', 'PASS  vault      locked 2000000000000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)'],
+  ['pass', 'PASS  vault-gasprice max_fee_per_gas 822191066 <= vault max_gasprice 1000000000'],
   ['pass', 'PASS  willPay    sponsor would pay'],
   ['pass', 'PASS  body       call simulates without revert'],
-  ['pass', 'PASS  gas        required 136576 (body 44992 + willPay 91584), limit 164000'],
+  ['pass', 'PASS  gas        required 136576 (body 44992 + payer_data/access list 0 + willPay 91584), limit 164000'],
+  ['mute', 'gasLimit 164000, maxFeePerGas 822191066, tip 0, nonce 0'],
   ['mute', 'OK: safe to send'],
   ['', ''],
-  ['p', '$ LK_SENDER_KEY=$KEY_C lk preflight …   # C, zero quota'],
-  ['pass', 'PASS  vault      locked 2 PHRS, no pending withdrawal'],
+  ['p', '$ LK_SENDER_KEY=$KEY_C lk preflight --to $APP --data $STORE_1 --payer $SPONSOR   # C has no role'],
+  ['pass', 'PASS  vault-gasprice max_fee_per_gas 822191066 <= vault max_gasprice 1000000000'],
   ['fail', 'FAIL  willPay    sponsor rejects: NotAuthorized()'],
-  ['mute', 'NOT SAFE TO SEND: nothing was signed, no fee was spent'],
+  ['pass', 'PASS  body       call simulates without revert'],
+  ['fail', 'FAIL  gas        could not measure willPay gas; body 44992 + envelope 0 is only a lower bound'],
+  ['mute', 'NOT SAFE TO SEND: fix the FAIL checks above'],
 ];
 async function typeTerm() {
   const el = $('term');
@@ -828,43 +836,51 @@ function reveal() {
 const stagger = (sel) => document.querySelectorAll(sel).forEach((e, i) => e.style.setProperty('--i', Math.min(i, 12)));
 
 /* ---------- workflow simulator ---------- */
-// Values follow a real local run: gas 136,576 at 0.82 gwei; the reverting store(0) burns ~45k gas.
+// Every number is from a confirmed receipt of the recorded Atlantic proof run (proof-state.json, SUBMISSION_PROOF.md)
+// against ChallengeSponsor and ReferenceApp: fee = gasUsed x effective price (1 gwei); quota = remainingBudgetWei at
+// blocks N-1 and N; "sender paid" = the sender's balance change between N-1 and N.
 const SCEN = {
   valid: {
+    proof: 'a-valid', block: '34,297,966',
     steps: [
-      [0, 'pass', 'PASS  fields      type 0x53 signed by A, payer = sponsor'],
-      [1, 'pass', 'PASS  vault-gasprice  0.82 gwei <= P 10 gwei · vault 2 PHRS locked'],
-      [2, 'pass', 'PASS  willPay     rule store(uint256) · A allowlisted · budget 1/20'],
-      [3, 'pass', 'PASS  body        store(1) executes · gas 136,576 <= 164,000'],
-      [4, 'pass', 'SETTLE           registry charges the vault 0.000112 PHRS'],
+      [0, 'pass', 'SIGNED   type 0x53 by A, payer ChallengeSponsor, run(1), gasLimit 64,000'],
+      [1, 'pass', 'ADMIT    max fee 2 gwei <= vault max_gasprice 20 gwei'],
+      [2, 'pass', 'willPay  approved: reserves gasLimit x maxFee = 0.000128 PROS of A\'s quota'],
+      [3, 'pass', 'BODY     run(1) succeeds, gas used 34,266'],
+      [4, 'pass', 'SETTLE   the vault pays 0.000034266 PROS (34,266 gas x 1 gwei)'],
     ],
-    vault: -0.000112, quota: 1, verdict: ['ok', 'Sponsored. A paid nothing; the vault paid 0.000112 PHRS, and A used 1 of 20 calls.'],
+    vault: 0.000034266, quota: 0.000128, paid: 0, verdict: ['ok', 'Sponsored. A paid nothing; the vault paid 0.000034266 PROS and A\'s quota fell by 0.000128 PROS.'],
   },
   spoof: {
+    proof: 'c-spoofs-a', block: '34,297,974',
     steps: [
-      [0, 'pass', 'PASS  fields      type 0x53 signed by C, payer data names A'],
-      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
-      [2, 'fail', 'FAIL  willPay     NotAuthorized(): willPay trusts msg.sender (C), never payer data'],
+      [0, 'pass', 'SIGNED   type 0x53 by C (no quota), payer_data names A'],
+      [1, 'pass', 'ADMIT    max fee 2 gwei <= vault max_gasprice 20 gwei'],
+      [2, 'fail', 'willPay  declined (returned false): naming A in payer_data does not help C'],
     ],
-    vault: 0, quota: 0, verdict: ['bad', 'Rejected before inclusion. No receipt, no fee: the vault and A\'s quota are untouched.'],
+    after: [4, 'warn', 'SETTLE   still included, status 0: C pays its own gas, 0.00002898 PROS'],
+    vault: 0, quota: 0, paid: 0.00002898, verdict: ['bad', 'Declined. Included anyway with status 0; C paid its own gas. The vault and A\'s quota are untouched. Preflight predicts this, so Lightkeeper never sends it.'],
   },
   overcap: {
+    proof: 'a-gas-over-cap', block: '34,298,007',
     steps: [
-      [0, 'pass', 'PASS  fields      type 0x53 signed by A, gasLimit 5,000,000'],
-      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
-      [2, 'fail', 'FAIL  willPay     GasCapExceeded(5000000, 200000)'],
+      [0, 'pass', 'SIGNED   type 0x53 by A, gasLimit 300,001 (cap 300,000)'],
+      [1, 'pass', 'ADMIT    max fee 2 gwei <= vault max_gasprice 20 gwei'],
+      [2, 'fail', 'willPay  declined (returned false): gasLimit above the sponsor\'s cap'],
     ],
-    vault: 0, quota: 0, verdict: ['bad', 'Rejected: one call can never cost more than the rule\'s gas cap times the fee cap.'],
+    after: [4, 'warn', 'SETTLE   still included, status 0: A pays its own gas, 0.000028318 PROS'],
+    vault: 0, quota: 0, paid: 0.000028318, verdict: ['bad', 'Declined. Included anyway with status 0; A paid its own gas and its quota is untouched. Preflight predicts this, so Lightkeeper never sends it.'],
   },
   revert: {
+    proof: 'a-app-revert', block: '34,298,014',
     steps: [
-      [0, 'pass', 'PASS  fields      type 0x53 signed by A'],
-      [1, 'pass', 'PASS  vault       vault funded, fee under P'],
-      [2, 'pass', 'PASS  willPay     authorised · budget charged 1/20'],
-      [3, 'warn', 'WARN  body        store(0) reverts: Error(zero)'],
-      [4, 'warn', 'SETTLE           included anyway: the vault pays 0.000037 PHRS'],
+      [0, 'pass', 'SIGNED   type 0x53 by A, run(0), gasLimit 200,000'],
+      [1, 'pass', 'ADMIT    max fee 2 gwei <= vault max_gasprice 20 gwei'],
+      [2, 'pass', 'willPay  approved: reserves 200,000 x 2 gwei = 0.0004 PROS of A\'s quota'],
+      [3, 'warn', 'BODY     run(0) reverts'],
+      [4, 'warn', 'SETTLE   included, status 0: the vault still pays 0.000034233 PROS'],
     ],
-    vault: -0.000037, quota: 1, verdict: ['warn', 'Included and charged although the app reverted. Preflight flags this before you send.'],
+    vault: 0.000034233, quota: 0.0004, paid: 0, verdict: ['warn', 'Charged although the app reverted: the vault paid and A\'s quota fell by 0.0004 PROS. Preflight flags the revert before you send.'],
   },
 };
 const ORDER = ['valid', 'spoof', 'overcap', 'revert'];
@@ -892,14 +908,14 @@ async function runSim(name) {
   document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.s === name)));
   gates.forEach((g) => (g.className = 'gate')); log.innerHTML = ''; $('rail').className = 'rail'; $('railFill').style.width = '0';
   $('lgVault')._tw = $('lgQuota')._tw = null;
-  $('lgVault').textContent = '2.000000'; $('lgVault').className = ''; $('lgQuota').textContent = '0 / 20'; $('lgQuota').className = '';
-  $('lgPaid').textContent = '0 PHRS'; $('lgPaid').className = 'same';
+  $('lgVault').textContent = '0 PROS'; $('lgVault').className = ''; $('lgQuota').textContent = '0 PROS'; $('lgQuota').className = '';
+  $('lgPaid')._tw = null; $('lgPaid').textContent = '0 PROS'; $('lgPaid').className = '';
   $('lgVerdict').className = 'verdict'; $('lgVerdict').textContent = 'Running…';
   const center = (g) => g.offsetLeft + g.offsetWidth / 2;
   pk.className = 'packet hide'; pk.style.transition = 'none'; pk.style.left = center(gates[0]) - 70 + 'px';
   void pk.offsetWidth; pk.style.transition = ''; pk.className = 'packet';
   const line = (cls, t) => { const d = document.createElement('div'); d.className = cls; d.textContent = t; log.appendChild(d); log.scrollTop = log.scrollHeight; };
-  line('p', `$ lk preflight   # scenario: ${name}`);
+  line('p', `# replay of Atlantic proof case ${sc.proof}`);
   await wait(350); if (!alive()) return;
   let failed = false;
   for (const [gi, st, text] of sc.steps) {
@@ -915,7 +931,7 @@ async function runSim(name) {
     if (st === 'fail') {
       failed = true; $('rail').className = 'rail bad';
       burst(center(g), 32, track); pk.classList.add('dead');
-      gates.slice(gi + 1).forEach((x) => x.classList.add('skip'));
+      gates.slice(gi + 1).forEach((x) => x.classList.add('skipped'));
       break;
     }
     await wait(260); if (!alive()) return;
@@ -923,11 +939,16 @@ async function runSim(name) {
   if (!failed) {
     pk.classList.add('done');
     const r = document.createElement('i'); r.className = 'ripple'; r.style.left = center(gates[4]) + 'px'; r.style.top = '32px'; track.appendChild(r); setTimeout(() => r.remove(), 1000);
+  } else if (sc.after) { // a decline is still included on Atlantic: the sender pays its own gas
+    await wait(420); if (!alive()) return;
+    const g = gates[sc.after[0]]; g.classList.remove('skipped'); g.classList.add(sc.after[1]); g.querySelector('.mark').textContent = '!';
+    line('t-warn', sc.after[2]);
   }
-  if (sc.vault) { tween($('lgVault'), 2, 2 + sc.vault, (v) => v.toFixed(6)); $('lgVault').className = 'down'; } else $('lgVault').className = 'same';
-  if (sc.quota) { tween($('lgQuota'), 0, sc.quota, (v) => Math.round(v) + ' / 20'); $('lgQuota').className = 'down'; } else $('lgQuota').className = 'same';
+  const pros = (v) => (v === 0 ? '0' : v.toFixed(9).replace(/0+$/, '')) + ' PROS';
+  const show = (el, v) => { if (v) { tween(el, 0, v, pros); el.className = 'down'; } else el.className = 'same'; };
+  show($('lgVault'), sc.vault); show($('lgQuota'), sc.quota); show($('lgPaid'), sc.paid);
   $('lgVerdict').className = 'verdict ' + sc.verdict[0]; $('lgVerdict').textContent = sc.verdict[1];
-  line('t-mute', failed ? 'NOT SAFE TO SEND: nothing was signed' : sc.verdict[0] === 'warn' ? 'WARNING: the sponsor is charged for a reverting call' : 'OK: safe to send');
+  line('t-mute', `receipt: proof case ${sc.proof}, block ${sc.block}`);
   if (!auto) return;
   const bar = $('autoBar'), HOLD = 3600, t0 = performance.now();
   await new Promise((res) => { const f = (t) => { if (!alive()) return res(); const k = Math.min(1, (t - t0) / HOLD); bar.style.width = k * 100 + '%'; if (k < 1) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
@@ -1010,7 +1031,7 @@ function palette() {
   const view = (i) => () => { $('product').scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth' }); document.querySelector(`.show-tabs [data-p="${i}"]`).click(); };
   const copy = (t, m) => () => navigator.clipboard?.writeText(t).then(() => toast(m), () => toast('Copy failed'));
   const CMDS = [
-    ['Go to', '↗', 'Product', 'product tools', go('product')], ['Go to', '↗', 'Live workflow', 'how', go('how')], ['Go to', '↗', 'Inspect a sponsor', 'console', () => { go('console')(); setTimeout(() => $('fSponsor').focus(), 400); }],
+    ['Go to', '↗', 'Product', 'product tools', go('product')], ['Go to', '↗', 'Workflow on Atlantic', 'how', go('how')], ['Go to', '↗', 'Inspect a sponsor', 'console', () => { go('console')(); setTimeout(() => $('fSponsor').focus(), 400); }],
     ['Go to', '↗', 'Boundary proof', 'proof', go('proof')], ['Go to', '↗', 'Guardrails', 'threats', go('threats')],
     ['Play', '▶', 'Scenario: A sends a valid call', 'valid', play('valid')], ['Play', '▶', 'Scenario: C spoofs A', 'spoof attack', play('spoof')],
     ['Play', '▶', 'Scenario: gas limit over the cap', 'overcap', play('overcap')], ['Play', '▶', 'Scenario: the app reverts', 'revert', play('revert')],
@@ -1127,7 +1148,7 @@ function assess({ locked, pending, lockedThen, seconds, txCount }) {
   const reasons = []; let status = 'ok';
   const flag = (s, why) => { if (s === 'critical' || status === 'critical') status = 'critical'; else if (s === 'warn') status = 'warn'; reasons.push(why); };
   if (locked === 0n) flag('critical', 'Vault is empty: no sponsored tx can be admitted.');
-  if (pending !== 0n) flag('critical', `Withdrawal of ${fmtWei(pending)} PHRS pending: sponsorship is halted until it is claimed.`);
+  if (pending !== 0n) flag('critical', `Withdrawal of ${fmtWei(pending)} PROS pending: sponsorship is halted until it is claimed.`);
   let burnPerHour = null, runwayHours = null, runwayTxs = null, burned = null;
   if (lockedThen < locked) reasons.push('A deposit landed in the window, so runway cannot be measured from the balance.');
   else if (seconds > 0) {
@@ -1167,11 +1188,14 @@ async function inspect(sponsor, accounts) {
     pq: pq ? pq !== '0x' + '0'.repeat(64) : null, poolUsed: pUsed ? word(pUsed, 0) : 0n, poolStart: pStart ? word(pStart, 0) : 0n,
   } : null;
   const acct = await Promise.all(accounts.map(async ([name, a]) => {
-    const [bal, al, bl, bu] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null]);
+    const [bal, al, bl, bu, rb] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null,
+      // a plain sponsor (such as the challenge's) may still expose a per-sender budget getter
+      guard ? null : safe(call(sponsor, S.remainingBudget + pad(a)))]);
     const b = bu ? { start: word(bu, 0), calls: word(bu, 1), spent: word(bu, 2), last: word(bu, 3) } : null;
     // budgets reset lazily on the next charge: past the period end, the effective usage is zero
     const fresh = b && guard && now >= b.start + guard.period;
-    return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null };
+    const remaining = rb && rb.length === 66 ? word(rb, 0) : null;
+    return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null, remaining };
   }));
   return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, seconds, now, guard, acct, health: assess({ locked, pending, lockedThen, seconds, txCount }) };
 }
@@ -1188,30 +1212,31 @@ function renderConsole(r, quiet = false) {
   const poolUsed = g && r.now >= g.poolStart + g.period ? 0n : g?.poolUsed ?? 0n;
   const pBad = r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : g && r.P !== null && r.P < g.maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
   let html = '<div class="cards">';
-  html += `<div class="card c4"><h4>Vault <span>${statusPill[h.status]}</span></h4><div class="big">${fmtWei(r.locked)}<small>PHRS locked</small></div>
-    <dl class="kv"><dt>Max gas price (P)</dt><dd>${r.P === null ? '–' : gwei(r.P)} ${pBad}</dd><dt>Pending withdrawal</dt><dd>${r.pending ? fmtWei(r.pending) + ' PHRS' : 'none'}</dd>
+  html += `<div class="card c4"><h4>Vault <span>${statusPill[h.status]}</span></h4><div class="big">${fmtWei(r.locked)}<small>PROS locked</small></div>
+    <dl class="kv"><dt>Max gas price (P)</dt><dd>${r.P === null ? '–' : gwei(r.P)} ${pBad}</dd><dt>Pending withdrawal</dt><dd>${r.pending ? fmtWei(r.pending) + ' PROS' : 'none'}</dd>
     <dt>Sponsor</dt><dd>${esc(short(r.sponsor))}${copyBtn(r.sponsor)} <a href="${esc(cfg.explorer)}/address/${esc(r.sponsor)}" target="_blank" rel="noopener">↗</a></dd></dl></div>`;
   html += `<div class="card c4"><h4>Runway <span class="mono">last ${num(r.tip - r.from)} blocks</span></h4>
     <div class="big">${h.runwayHours !== null ? (h.runwayHours > 999 ? '999+' : h.runwayHours.toFixed(1)) + '<small>hours</small>' : '—<small>no spend</small>'}</div>
-    <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PHRS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.txCount ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
+    <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PROS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.txCount ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
     ${h.reasons.length ? `<ul class="reasons">${h.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
   if (g) {
     html += `<div class="card c4"><h4>Policy <span>${g.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
       <div class="big">${fmtWei(poolUsed, 5)}<small>/ ${fmtWei(g.pool, 4)} pool</small></div>${meter(poolUsed, g.pool)}
-      <dl class="kv"><dt>Period</dt><dd>${dur(g.period)}</dd><dt>Per sender</dt><dd>${num(g.maxCalls)} calls · ${fmtWei(g.maxWei)} PHRS</dd><dt>Fee cap / tip cap</dt><dd>${gwei(g.maxFee)} / ${gwei(g.maxTip)}</dd>
+      <dl class="kv"><dt>Period</dt><dd>${dur(g.period)}</dd><dt>Per sender</dt><dd>${num(g.maxCalls)} calls · ${fmtWei(g.maxWei)} PROS</dd><dt>Fee cap / tip cap</dt><dd>${gwei(g.maxFee)} / ${gwei(g.maxTip)}</dd>
       <dt>Cooldown</dt><dd>${g.cooldown ? num(g.cooldown) + ' blocks' : 'none'}</dd><dt>Owner</dt><dd>${g.owner === ZERO ? '<span class="pill info">PQ only</span>' : esc(short(g.owner)) + copyBtn(g.owner)}</dd>
       <dt>Vouchers</dt><dd>${[g.voucherSigner && g.voucherSigner !== ZERO ? 'ECDSA' : null, g.pq ? 'WOTS+ (PQ)' : null].filter(Boolean).join(' · ') || 'off'}</dd></dl></div>`;
   } else {
-    html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Not a GuardedSponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This sponsor has no <code>limits()</code> getter, so its rules can't be read. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
+    html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Not a GuardedSponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This sponsor has no <code>limits()</code> getter, so its rules can't be read; a <code>remainingBudgetWei</code> getter, if present, fills the accounts table. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
   }
   if (r.acct.length) {
-    html += `<div class="card c12"><h4>Accounts <span class="mono">quota this period</span></h4><div class="scroll-x"><table class="tbl"><thead><tr><th>Role</th><th>Address</th><th>Status</th><th style="min-width:160px">Calls</th><th style="min-width:180px">Spent (worst case)</th><th>Own balance</th></tr></thead><tbody>`;
+    html += `<div class="card c12"><h4>Accounts <span class="mono">quota this period</span></h4><div class="scroll-x"><table class="tbl"><thead><tr><th>Role</th><th>Address</th><th>Status</th><th style="min-width:160px">Calls</th><th style="min-width:180px">${g ? 'Spent (worst case)' : 'Remaining budget'}</th><th>Own balance</th></tr></thead><tbody>`;
     for (const x of r.acct) {
-      const st = x.blocked ? '<span class="pill bad">blocked</span>' : x.allow === true ? '<span class="pill ok">allowlisted</span>' : x.allow === false ? '<span class="pill mute">no role</span>' : '<span class="pill mute">–</span>';
+      const st = x.blocked ? '<span class="pill bad">blocked</span>' : x.allow === true ? '<span class="pill ok">allowlisted</span>' : x.allow === false ? '<span class="pill mute">no role</span>'
+        : x.remaining > 0n ? '<span class="pill ok">has budget</span>' : x.remaining === 0n ? '<span class="pill mute">no budget</span>' : '<span class="pill mute">–</span>';
       html += `<tr><td><span class="who ${esc(x.name)}">${esc(x.name)}</span></td><td class="addr">${esc(short(x.a))}${copyBtn(x.a)}</td><td>${st}</td>
         <td>${x.calls !== null && g ? `<span class="mono">${num(x.calls)} / ${num(g.maxCalls)}</span>${meter(x.calls, g.maxCalls)}` : '–'}</td>
-        <td>${x.spent !== null && g ? `<span class="mono">${fmtWei(x.spent, 6)} / ${fmtWei(g.maxWei)}</span>${meter(x.spent, g.maxWei)}` : '–'}</td>
-        <td class="mono">${fmtWei(x.bal)} PHRS</td></tr>`;
+        <td>${x.spent !== null && g ? `<span class="mono">${fmtWei(x.spent, 6)} / ${fmtWei(g.maxWei)}</span>${meter(x.spent, g.maxWei)}` : x.remaining !== null ? `<span class="mono">${fmtWei(x.remaining, 6)} PROS remaining</span>` : '–'}</td>
+        <td class="mono">${fmtWei(x.bal)} PROS</td></tr>`;
     }
     html += '</tbody></table></div></div>';
   }
@@ -1312,7 +1337,7 @@ function renderProof(state, src, quiet = false) {
     <div class="legend">${['pass', 'fail', 'pending', 'predicted', 'blocked'].map((k) => `<span><i style="background:${COLORS[k]}"></i>${k} · ${counts[k] || 0}</span>`).join('')}</div></div>
     <div class="card"><h4>Run <span class="mono">${esc(src)}</span></h4><dl class="kv"><dt>Chain id</dt><dd>${esc(state.chainId)}</dd><dt>Sponsor</dt><dd>${esc(short(state.sponsor))}${copyBtn(state.sponsor)}</dd>
     ${state.binding ? `<dt>App call</dt><dd>${esc(state.binding.call)}</dd>${Object.entries(state.binding.accounts).map(([k, a]) => `<dt>Account ${esc(k)}</dt><dd>${esc(short(a))}${copyBtn(a)}</dd>`).join('')}` : ''}
-    ${state.initial && state.final ? `<dt>Sponsor vault</dt><dd>${fmtWei(state.initial.sponsorLocked)} → ${fmtWei(state.final.sponsorLocked)} PHRS</dd><dt>Blocks</dt><dd>#${num(state.initial.block)} → #${num(state.final.block)}</dd>` : ''}</dl>
+    ${state.initial && state.final ? `<dt>Sponsor vault</dt><dd>${fmtWei(state.initial.sponsorLocked)} → ${fmtWei(state.final.sponsorLocked)} PROS</dd><dt>Blocks</dt><dd>#${num(state.initial.block)} → #${num(state.final.block)}</dd>` : ''}</dl>
     <div class="drop" id="drop" tabindex="0" role="button" style="margin-top:16px">Drop another <code>proof-state.json</code> here, or click to choose one</div></div></div>`;
   const groups = {};
   for (const x of rows) (groups[BOUNDARY[x.r.id] || 'Other'] ||= []).push(x);

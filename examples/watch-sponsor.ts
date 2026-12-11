@@ -19,7 +19,7 @@ let worst = 0;
 for (const sponsor of sponsors) {
   const h = await checkSponsor(rpc, ATLANTIC.registry, sponsor, { warnHours: 48, criticalHours: 6 });
   const runway = h.runwayHours === null ? 'no spend seen' : `${h.runwayHours} h left`;
-  console.log(`${h.status.toUpperCase().padEnd(8)} ${sponsor}  ${formatEther(BigInt(h.locked))} PHRS locked, ${runway}`);
+  console.log(`${h.status.toUpperCase().padEnd(8)} ${sponsor}  ${formatEther(BigInt(h.locked))} PROS locked, ${runway}`);
   for (const why of h.reasons) console.log(`         - ${why}`);
   worst = Math.max(worst, { ok: 0, warn: 1, critical: 2 }[h.status]);
 }
