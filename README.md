@@ -234,6 +234,7 @@ The call signature, gas cap and app address are checked before anything is sent.
 - **Roles:** with `--accounts A,B,C`, only A and B are allowlisted, and the script fails if C is allowlisted on-chain, also on resume. `--allow` cannot be combined with `--accounts`.
 - **Order matters:** a new vault's `max_gasprice` (P) is 0, and the node admits a sponsored transaction only when `max_fee_per_gas <= P`. So P is set before anything can be sponsored, and preflight checks it (`vault-gasprice`).
 - **Gas cap:** `willPay` runs inside the transaction, and its gas comes out of the transaction's gas limit, which the rule's `--max-gas` caps. Set the cap to at least the app call plus `willPay`, or every sponsored call runs out of gas and is still charged. The default of 200000 covers a simple storage write. Preflight's `gas` check measures the exact amount.
+- **WOTS vouchers need a higher cap:** their `willPay` frame alone is about 264k (see the gas table below), and a voucher-paid `store` call measured 299,892 in total on a local chain. If senders will use WOTS vouchers, deploy with `--max-gas 320000` or more; under the default, preflight refuses every WOTS-paid call.
 - **Chain check:** the script refuses to run unless the RPC's chain id is `LK_CHAIN_ID` (default 688689).
 
 `npm test` also runs the whole flow on a local anvil chain, from deploy and configure through `lk doctor`, `lk monitor` and `lk preflight` to a dry-run boundary proof. This covers everything except the 0x53 broadcast itself, which anvil cannot execute.
