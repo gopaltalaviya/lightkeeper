@@ -131,6 +131,8 @@ npm run ui        # http://127.0.0.1:4646
 
 A read-only web console for the same data:
 
+![The console inspecting ChallengeSponsor on Atlantic: vault balance and max gas price, runway, and the remaining quota of accounts A, B and C](docs/console.png)
+
 - **Live workflow:** an animated walk of one sponsored call through the five gates (sign, admit, `willPay`, app call, settlement), for a valid call, C spoofing A, a gas limit over the cap, and a reverting app call. It shows where each one stops and who pays.
 - **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway, the GuardedSponsor policy and pool use, and each account's role and quota for the current period.
 - **Boundary proof:** every case of `npm run prove` with its verdict, transaction, block, gas, quota change and preflight checks. It loads `proof-state.json` from the checkout, or a file you drop on it.
@@ -358,6 +360,8 @@ The last two both have status 0, so the receipt alone cannot tell them apart. Th
 
 [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md) is the recorded run of all twelve cases against the challenge's ChallengeSponsor (`0xfa219F1493D5ee63cEbC266327E40F0A299D431B`) and its reference app, with `proof.config.json` and `proof-state.json` beside it. Every case came out as expected, every payer settlement matches the receipts, and every sender balance is accounted for.
 
+![The recorded Atlantic run in the console: 12 of 12 cases passed, grouped into the control calls, identity and call isolation, and fee attribution and quota](docs/proof.png)
+
 The agent tools were exercised on Atlantic as well. With sending limited to one transaction, one payer and one target, `lk_preflight` and then `lk_send_gasless` sent [`0x73c89338…`](https://atlantic.pharosscan.xyz/tx/0x73c8933805cb42bbf2dcd2d7b798faf6e5861a29e0d473ac1954ed3d66dee4d0) (success, block 34304605, 34,266 gas, paid by the sponsor). `lk_who_paid` then reported it as sponsor-paid with a matching vault debit, and reported a declined request from the proof as paid by its sender with nothing owed by the vault.
 
 ### Running the proof against your own sponsor
@@ -388,6 +392,7 @@ examples/   send-sponsored.ts  watch-sponsor.ts  mcp.config.example.json
 contracts/  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
 scripts/    prove.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
 web/        index.html (the console: one self-contained page)
+docs/       console.png  proof.png (README screenshots)
 test/       unit and property tests; *.anvil / e2e.*.local: full flows on a local anvil chain
 ```
 
