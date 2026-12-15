@@ -38,9 +38,17 @@ export interface PreflightClient {
   getCode(a: { address: Address }): Promise<Hex | undefined>;
   getBalance(a: { address: Address }): Promise<bigint>;
   getTransactionCount(a: { address: Address }): Promise<number>;
-  getBlock(): Promise<{ baseFeePerGas: bigint | null }>;
-  call(a: { account: Address; to: Address; data: Hex; value?: bigint }): Promise<{ data?: Hex }>;
-  estimateGas(a: { account: Address; to?: Address; data: Hex; value: bigint }): Promise<bigint>;
+  getBlock(): Promise<{ baseFeePerGas: bigint | null; number?: bigint | null }>;
+  call(a: { account: Address; to: Address; data: Hex; value?: bigint } & Pricing): Promise<{ data?: Hex }>;
+  estimateGas(a: { account: Address; to?: Address; data: Hex; value: bigint } & Pricing): Promise<bigint>;
+}
+
+/** Optional pricing of a simulated call (the fields a viem PublicClient's call and estimateGas take). */
+export interface Pricing {
+  gasPrice?: bigint;
+  gas?: bigint;
+  stateOverride?: { address: Address; balance?: bigint }[];
+  blockNumber?: bigint;
 }
 
 export interface PreflightOptions {
@@ -109,6 +117,21 @@ export function nodeAnswered(e: unknown): boolean {
     if (typeof cur.code === 'number') return true;
     if (typeof cur.data === 'string' && cur.data.startsWith('0x')) return true;
     if (typeof cur.message === 'string' && /revert|invalid opcode|out of gas|insufficient funds/i.test(cur.message)) return true;
+    cur = cur.cause as typeof cur;
+  }
+  return false;
+}
+
+/**
+ * True when the call itself failed in execution: a revert (JSON-RPC code 3 or revert data) or out of gas.
+ * False for a node-side refusal such as a generic execution failure, which is not the payer's decision.
+ */
+export function executionFailed(e: unknown): boolean {
+  let cur = e as { code?: unknown; data?: unknown; message?: unknown; cause?: unknown } | undefined;
+  for (let depth = 0; cur && depth < 16; depth++) {
+    if (cur.code === 3) return true;
+    if (typeof cur.data === 'string' && cur.data.startsWith('0x')) return true;
+    if (typeof cur.message === 'string' && /revert|out of gas|invalid opcode/i.test(cur.message)) return true;
     cur = cur.cause as typeof cur;
   }
   return false;
@@ -218,15 +241,38 @@ export async function preflight(
     }
   } else {
     const wpData = encodeFunctionData({ abi: sponsorAbi, functionName: 'willPay', args: [paymentContext(tx, sender)] });
+    // The payer's calls are priced like the tx, on the block whose base fee prices them. Nodes run an
+    // unpriced eth_call with BASEFEE = 0, so a sponsor that prices its allowance from block.basefee would
+    // reserve nothing in the preview and approve calls it declines on-chain. A priced call also deducts
+    // gas x price from the caller up front, while on-chain the sponsor pays the gas: the sender is credited
+    // exactly that in the simulation, so the payer sees the sender's real balance. The call's gas is the tx
+    // gasLimit plus the call's own intrinsic gas, so willPay gets at least the gas it has on-chain. (If that
+    // exceeds the node's eth_call gas cap, the node deducts less and the sender looks richer by the rest.)
+    // The block is read again here, so the sponsor's state is as fresh as the other reads.
+    const pin = block.baseFeePerGas === null ? block : await client.getBlock();
+    const pricing = (data: Hex): Pricing => {
+      if (pin.baseFeePerGas === null) return {};
+      const pinBase = pin.baseFeePerGas;
+      const room = tx.maxFeePerGas > pinBase ? tx.maxFeePerGas - pinBase : 0n;
+      const gasPrice = pinBase + (tx.maxPriorityFeePerGas < room ? tx.maxPriorityFeePerGas : room);
+      const gas = tx.gasLimit + 21_000n + calldataGas(data);
+      return {
+        gasPrice,
+        gas,
+        stateOverride: [{ address: sender, balance: bal + gas * gasPrice }],
+        ...(pin.number != null ? { blockNumber: pin.number } : {}),
+      };
+    };
+    const sponsorCall = (data: Hex) => client.call({ account: sender, to: tx.payer, data, ...pricing(data) });
     let yes = false;
     // The sponsor's own explanation, when it has a checkPayment view. Optional: never a verdict by itself.
     try {
-      decision = decodeCheckPayment((await client.call({ account: sender, to: tx.payer, data: encodeCheckPayment(paymentContext(tx, sender)) })).data);
+      decision = decodeCheckPayment((await sponsorCall(encodeCheckPayment(paymentContext(tx, sender)))).data);
     } catch {
       decision = undefined;
     }
     try {
-      const r = await client.call({ account: sender, to: tx.payer, data: wpData });
+      const r = await sponsorCall(wpData);
       yes = r.data === `0x${'0'.repeat(63)}1`;
       const why = decision && !decision.approved ? `sponsor declines: ${decisionText(decision)}` : `sponsor returned ${r.data ?? '0x'} (must be exactly true)`;
       add('willPay', yes ? 'pass' : 'fail', yes ? 'sponsor would pay' : why);
@@ -240,14 +286,21 @@ export async function preflight(
       }
     } catch (e) {
       if (!nodeAnswered(e)) throw e; // a transport failure is not a policy verdict
-      add('willPay', 'fail', `sponsor rejects: ${revertText(e, abis)}`);
-      willPayError = decodeRevert(e, abis);
+      if (executionFailed(e)) {
+        const oog = /out of gas/i.test(revertText(e, abis));
+        add('willPay', 'fail', `sponsor rejects: ${revertText(e, abis)}${oog ? `; willPay needs more gas than gasLimit ${tx.gasLimit} leaves it: raise the gasLimit` : ''}`);
+        willPayError = decodeRevert(e, abis);
+      } else {
+        // the node refused the simulation itself (e.g. a generic execution failure): no verdict either way
+        add('willPay', 'fail', `could not simulate the priced willPay call: ${revertText(e, abis)}`);
+      }
     }
     if (yes) {
       // The authorization call runs inside the tx and its gas comes out of gasLimit (spec, "Contract
-      // payer authorization"). Measure it as a top-level call minus that call's own intrinsic gas.
+      // payer authorization"). Measure it as a top-level call minus that call's own intrinsic gas, priced
+      // like the decision so a base-fee-priced payer takes the same path it takes on-chain.
       try {
-        const est = await client.estimateGas({ account: sender, to: tx.payer, data: wpData, value: 0n });
+        const est = await client.estimateGas({ account: sender, to: tx.payer, data: wpData, value: 0n, ...pricing(wpData) });
         const exec = est - 21_000n - calldataGas(wpData);
         estimatedWillPayGas = exec > 0n ? exec : 0n;
       } catch {

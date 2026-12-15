@@ -4,7 +4,7 @@
  */
 import type { Address, Hex } from 'viem';
 import type { RpcClient } from './attribute.ts';
-import type { PreflightClient } from './preflight.ts';
+import type { PreflightClient, Pricing } from './preflight.ts';
 
 export type RawRequest = (method: string, params: unknown[]) => Promise<unknown>;
 
@@ -114,13 +114,28 @@ export function preflightClient(req: RawRequest): PreflightClient {
     getBalance: async ({ address }) => BigInt((await req('eth_getBalance', [address, 'latest'])) as string),
     getTransactionCount: async ({ address }) => Number(BigInt((await req('eth_getTransactionCount', [address, 'pending'])) as string)),
     getBlock: async () => {
-      const b = (await req('eth_getBlockByNumber', ['latest', false])) as { baseFeePerGas?: string };
-      return { baseFeePerGas: b.baseFeePerGas ? BigInt(b.baseFeePerGas) : null };
+      const b = (await req('eth_getBlockByNumber', ['latest', false])) as { baseFeePerGas?: string; number?: string };
+      return { baseFeePerGas: b.baseFeePerGas ? BigInt(b.baseFeePerGas) : null, number: b.number ? BigInt(b.number) : null };
     },
-    call: async ({ account, to, data, value }) => ({
-      data: (await req('eth_call', [{ from: account, to, data, ...(value ? { value: hex(value) } : {}) }, 'latest'])) as Hex,
+    call: async ({ account, to, data, value, ...p }) => ({
+      data: (await req('eth_call', pricedParams({ from: account, to, data, ...(value ? { value: hex(value) } : {}) }, p))) as Hex,
     }),
-    estimateGas: async ({ account, to, data, value }) =>
-      BigInt((await req('eth_estimateGas', [{ from: account as Address, ...(to ? { to } : {}), data, value: hex(value) }])) as string),
+    estimateGas: async ({ account, to, data, value, ...p }) =>
+      BigInt((await req('eth_estimateGas', pricedParams({ from: account as Address, ...(to ? { to } : {}), data, value: hex(value) }, p, true))) as string),
   };
+}
+
+/**
+ * JSON-RPC params for a simulated call: the call object with gasPrice/gas, the block (pinned or latest)
+ * and, when given, a state override as the third parameter. Unpriced estimates keep their one-parameter form.
+ */
+function pricedParams(callObj: Record<string, unknown>, p: Pricing, estimate = false): unknown[] {
+  const obj = { ...callObj, ...(p.gasPrice !== undefined ? { gasPrice: hex(p.gasPrice) } : {}), ...(p.gas !== undefined ? { gas: hex(p.gas) } : {}) };
+  const block = p.blockNumber !== undefined ? hex(p.blockNumber) : 'latest';
+  const overrides = p.stateOverride?.length
+    ? Object.fromEntries(p.stateOverride.map((o) => [o.address, o.balance !== undefined ? { balance: hex(o.balance) } : {}]))
+    : undefined;
+  if (overrides) return [obj, block, overrides];
+  if (estimate && p.blockNumber === undefined) return [obj];
+  return [obj, block];
 }

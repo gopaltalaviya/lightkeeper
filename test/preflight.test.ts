@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { encodeErrorResult, parseAbi, type Address, type Hex } from 'viem';
+import { decodeFunctionData, encodeErrorResult, getAbiItem, parseAbi, toFunctionSelector, type Address, type Hex } from 'viem';
+import { sponsorAbi } from '../src/abi.ts';
 import { intrinsicGas, preflight, type PreflightClient } from '../src/preflight.ts';
 import type { SponsoredTxFields } from '../src/tx.ts';
 
@@ -177,3 +178,122 @@ describe('preflight', () => {
   });
 });
 
+describe('preflight prices the sponsor calls at the block base fee', () => {
+  // A node runs an unpriced eth_call with BASEFEE = 0 and, when priced, deducts gas x price from the caller
+  // up front (both checked on Atlantic). This mock models both. The sponsor either, like the public
+  // FaucetSponsor, reserves gasLimit * min(maxFeePerGas, basefee + tip) from a quota, or requires a
+  // minimum sender balance.
+  const BASE = 1_000_000_000n;
+  const BLOCK = 100n;
+  const QUOTA = 10n ** 16n; // 0.01 PROS
+  const MIN_BALANCE = 5n * 10n ** 15n;
+  type Seen = { kind: 'call' | 'estimate'; data: Hex; gasPrice?: bigint; gas?: bigint; blockNumber?: bigint; stateOverride?: { address: Address; balance?: bigint }[] };
+  const nodeError = (code: number, message: string) => Object.assign(new Error(message), { code });
+
+  function sponsor(opts: { balance?: bigint; rule?: 'quota' | 'minBalance'; fail?: Error } = {}) {
+    const bal = opts.balance ?? 10n ** 16n;
+    const seenCalls: Seen[] = [];
+    const c = client({ balance: bal });
+    const innerCall = c.call;
+    const innerEst = c.estimateGas;
+    c.getBlock = async () => ({ baseFeePerGas: BASE, number: BLOCK });
+    const decide = (a: Parameters<PreflightClient['call']>[0]) => {
+      const d = decodeFunctionData({ abi: sponsorAbi, data: a.data });
+      if (d.functionName !== 'willPay') throw nodeError(3, 'execution reverted'); // no checkPayment view
+      if (opts.fail) throw opts.fail;
+      const ctx = d.args[0];
+      const basefee = a.gasPrice ? BASE : 0n;
+      const charged = a.gasPrice && a.gas ? a.gasPrice * a.gas : 0n;
+      const senderBalance = (a.stateOverride?.find((o) => o.address === SENDER)?.balance ?? bal) - charged;
+      if (opts.rule === 'minBalance') return senderBalance >= MIN_BALANCE;
+      const price = ctx.maxFeePerGas < basefee + ctx.maxPriorityFeePerGas ? ctx.maxFeePerGas : basefee + ctx.maxPriorityFeePerGas;
+      return ctx.gasLimit * price <= QUOTA;
+    };
+    c.call = async (a) => {
+      if (a.to !== SPONSOR) return innerCall(a);
+      seenCalls.push({ kind: 'call', ...a });
+      return { data: decide(a) ? TRUE : word(0n) };
+    };
+    c.estimateGas = async (a) => {
+      if (a.to === SPONSOR) seenCalls.push({ kind: 'estimate', ...a });
+      return innerEst(a);
+    };
+    return { c, seenCalls };
+  }
+  const WILLPAY = toFunctionSelector(getAbiItem({ abi: sponsorAbi, name: 'willPay' }));
+  const willPayCalls = (s: Seen[]) => s.filter((x) => x.kind === 'call' && x.data.startsWith(WILLPAY));
+
+  it('reports the decline an unpriced preview would hide (gasLimit over the base-fee quota)', async () => {
+    const r = await run(sponsor().c, tx({ gasLimit: 15_000_000n, maxFeePerGas: BASE }));
+    expect(status(r, 'willPay')).toBe('fail');
+    expect(r.ok).toBe(false);
+  });
+
+  it('still approves a call the quota covers at the base fee', async () => {
+    expect(status(await run(sponsor().c, tx({ gasLimit: 200_000n, maxFeePerGas: BASE })), 'willPay')).toBe('pass');
+  });
+
+  it('prices at base + min(tip, maxFee - base), with the tx gasLimit plus the call intrinsic gas, on the base-fee block', async () => {
+    const { c, seenCalls } = sponsor();
+    await run(c, tx({ maxFeePerGas: 2n * BASE, maxPriorityFeePerGas: BASE / 2n }));
+    expect(seenCalls.map((s) => s.kind)).toEqual(['call', 'call', 'estimate']); // checkPayment, willPay, willPay gas
+    for (const s of seenCalls) {
+      expect(s.gasPrice).toBe(BASE + BASE / 2n);
+      expect(s.gas).toBe(90_000n + 21_000n + intrinsicGas({ ...tx(), data: s.data, payerData: '0x' }) - 21_000n);
+      expect(s.blockNumber).toBe(BLOCK);
+    }
+    await run(c, tx({ maxFeePerGas: BASE + 1n, maxPriorityFeePerGas: BASE }));
+    expect(seenCalls.at(-1)!.gasPrice).toBe(BASE + 1n); // the tip is capped by maxFee - base
+  });
+
+  it('credits the sender exactly the gas the node deducts, so the payer sees its real balance', async () => {
+    for (const balance of [0n, 10n ** 15n, 10n ** 18n]) {
+      const { c, seenCalls } = sponsor({ balance });
+      await run(c, tx({ maxFeePerGas: BASE }));
+      const w = willPayCalls(seenCalls)[0];
+      expect(w.stateOverride).toEqual([{ address: SENDER, balance: balance + w.gas! * w.gasPrice! }]);
+    }
+  });
+
+  it('a payer that requires a minimum sender balance decides on the real balance, both ways', async () => {
+    expect(status(await run(sponsor({ rule: 'minBalance', balance: MIN_BALANCE }).c, tx({ maxFeePerGas: BASE })), 'willPay')).toBe('pass');
+    expect(status(await run(sponsor({ rule: 'minBalance', balance: MIN_BALANCE - 1n }).c, tx({ maxFeePerGas: BASE })), 'willPay')).toBe('fail');
+  });
+
+  it('a revert or out of gas is the payer rejecting; a node-side failure is reported as no verdict', async () => {
+    const revert = await run(sponsor({ fail: nodeError(3, 'execution reverted: ') }).c, tx({ maxFeePerGas: BASE }));
+    expect(revert.checks.find((x) => x.id === 'willPay')?.detail).toMatch(/^sponsor rejects/);
+    const oog = await run(sponsor({ fail: nodeError(-32015, 'The execution has run out of gas.') }).c, tx({ maxFeePerGas: BASE }));
+    expect(oog.checks.find((x) => x.id === 'willPay')?.detail).toMatch(/^sponsor rejects/);
+    expect(oog.checks.find((x) => x.id === 'willPay')?.detail).toMatch(/raise the gasLimit/);
+    expect(revert.checks.find((x) => x.id === 'willPay')?.detail).not.toMatch(/raise the gasLimit/);
+    const generic = await run(sponsor({ fail: nodeError(-32013, 'Generic execution failure.') }).c, tx({ maxFeePerGas: BASE }));
+    expect(generic.checks.find((x) => x.id === 'willPay')?.detail).toMatch(/^could not simulate the priced willPay call/);
+    expect(generic.ok).toBe(false);
+  });
+
+  it('a chain without a base fee keeps the unpriced calls', async () => {
+    const { c, seenCalls } = sponsor();
+    c.getBlock = async () => ({ baseFeePerGas: null });
+    await run(c, tx());
+    for (const s of seenCalls) expect([s.gasPrice, s.gas, s.stateOverride, s.blockNumber]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('reads the block again right before the sponsor calls and prices on that block', async () => {
+    const { c, seenCalls } = sponsor();
+    let n = BLOCK;
+    c.getBlock = async () => ({ baseFeePerGas: n === BLOCK ? BASE : 2n * BASE, number: n++ });
+    await run(c, tx({ maxFeePerGas: 3n * BASE }));
+    const w = willPayCalls(seenCalls)[0];
+    expect(w.blockNumber).toBe(BLOCK + 1n);
+    expect(w.gasPrice).toBe(2n * BASE);
+  });
+
+  it('without a block number, prices on latest', async () => {
+    const { c, seenCalls } = sponsor();
+    c.getBlock = async () => ({ baseFeePerGas: BASE, number: null });
+    await run(c, tx({ maxFeePerGas: BASE }));
+    expect(willPayCalls(seenCalls)[0].blockNumber).toBeUndefined();
+    expect(willPayCalls(seenCalls)[0].gasPrice).toBe(BASE);
+  });
+});

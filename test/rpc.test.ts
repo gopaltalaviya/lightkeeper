@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { httpRequest, parseRateLimit } from '../src/rpc.ts';
+import { httpRequest, parseRateLimit, preflightClient } from '../src/rpc.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -102,3 +102,45 @@ describe('JSON-RPC transport: rate limits', () => {
   });
 });
 
+
+describe('preflightClient', () => {
+  const A = '0x00000000000000000000000000000000000000a1' as const;
+  const B = '0x00000000000000000000000000000000000000b2' as const;
+  const record = () => {
+    const calls: { method: string; params: unknown[] }[] = [];
+    const req = async (method: string, params: unknown[]) => {
+      calls.push({ method, params });
+      return method === 'eth_getBlockByNumber' ? { baseFeePerGas: '0x3b9aca00', number: '0x64' } : '0x01';
+    };
+    return { calls, client: preflightClient(req) };
+  };
+  const priced = { gasPrice: 1_500_000_000n, gas: 30_000_000n, stateOverride: [{ address: A, balance: 10n ** 18n }], blockNumber: 100n };
+
+  it('sends gasPrice, gas, the pinned block and a balance state override on a priced eth_call', async () => {
+    const { calls, client } = record();
+    await client.call({ account: A, to: B, data: '0x12', ...priced });
+    expect(calls[0]).toEqual({
+      method: 'eth_call',
+      params: [{ from: A, to: B, data: '0x12', gasPrice: '0x59682f00', gas: '0x1c9c380' }, '0x64', { [A]: { balance: '0xde0b6b3a7640000' } }],
+    });
+  });
+
+  it('prices eth_estimateGas the same way', async () => {
+    const { calls, client } = record();
+    await client.estimateGas({ account: A, to: B, data: '0x12', value: 0n, ...priced });
+    expect(calls[0].params).toEqual([{ from: A, to: B, data: '0x12', value: '0x0', gasPrice: '0x59682f00', gas: '0x1c9c380' }, '0x64', { [A]: { balance: '0xde0b6b3a7640000' } }]);
+  });
+
+  it('keeps the plain forms when unpriced', async () => {
+    const { calls, client } = record();
+    await client.call({ account: A, to: B, data: '0x12' });
+    await client.estimateGas({ account: A, to: B, data: '0x12', value: 0n });
+    expect(calls[0].params).toEqual([{ from: A, to: B, data: '0x12' }, 'latest']);
+    expect(calls[1].params).toEqual([{ from: A, to: B, data: '0x12', value: '0x0' }]);
+  });
+
+  it('reads the block number with the base fee', async () => {
+    const { client } = record();
+    expect(await client.getBlock()).toEqual({ baseFeePerGas: 1_000_000_000n, number: 100n });
+  });
+});

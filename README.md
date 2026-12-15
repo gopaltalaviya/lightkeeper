@@ -85,7 +85,7 @@ Exit codes:
 | Check | Why it matters |
 |---|---|
 | Payer is a contract and implements `willPay` | Otherwise the protocol rejects the transaction. |
-| `willPay` returns true, from the sender, at depth 1 | A rejection is decoded and explained (see `lk explain`). |
+| `willPay` returns true, from the sender, at depth 1, priced at the transaction's effective gas price | A rejection is decoded and explained (see `lk explain`). Nodes run an unpriced `eth_call` with `BASEFEE = 0`, so a sponsor that prices its allowance from `block.basefee` would approve anything in an unpriced preview. Preflight passes the gas price and runs the call on the block it read the base fee from. A priced call deducts gas × price from the caller, while on-chain the sponsor pays the gas, so the simulation credits the sender exactly that and the sponsor sees the sender's real balance. If the transaction's gasLimit is above the node's `eth_call` gas cap (30M on Atlantic), the node deducts less and the sender looks richer by the difference. |
 | The payer's vault is funded, with no withdrawal pending | An unfunded or withdrawing vault cannot pay. |
 | `max_fee_per_gas` ≤ the vault's `max_gasprice` (P) | The node admits a sponsored transaction only at or below P, and a new vault starts at P = 0. |
 | The transaction body simulates without reverting | A reverted body is **still charged to the sponsor**. |
