@@ -67,8 +67,7 @@ contract GuardedSponsor is ISponsor, IERC165 {
     // ------------------------------------------------------------------ constants
     bytes4 private constant ISPONSOR_ID = 0x1e0cf379;
     bytes4 private constant IERC165_ID = 0x01ffc9a7;
-    uint256 private constant SECP256K1_HALF_N =
-        0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
+    uint256 private constant SECP256K1_HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
     bytes32 public constant VOUCHER_TYPEHASH = keccak256(
         "Voucher(address sender,address to,uint256 value,bytes32 dataHash,uint64 gasLimit,uint256 maxFeePerGas,uint256 maxPriorityFeePerGas,uint8 kind,uint64 expiry,uint256 nonce,uint64 sessionUntil,uint32 sessionCalls,uint128 sessionWei)"
     );
@@ -303,7 +302,11 @@ contract GuardedSponsor is ISponsor, IERC165 {
     }
 
     // ================================================================== digests
-    function voucherDigest(PaymentContext calldata ctx, Call calldata c, Voucher memory v) public view returns (bytes32) {
+    function voucherDigest(PaymentContext calldata ctx, Call calldata c, Voucher memory v)
+        public
+        view
+        returns (bytes32)
+    {
         bytes32 structHash = keccak256(
             abi.encode(
                 VOUCHER_TYPEHASH,
@@ -328,7 +331,9 @@ contract GuardedSponsor is ISponsor, IERC165 {
     function adminDigest(bytes calldata op, uint32 leafIndex, uint64 deadline) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
-                "\x19\x01", DOMAIN_SEPARATOR(), keccak256(abi.encode(ADMIN_TYPEHASH, keccak256(op), leafIndex, deadline))
+                "\x19\x01",
+                DOMAIN_SEPARATOR(),
+                keccak256(abi.encode(ADMIN_TYPEHASH, keccak256(op), leafIndex, deadline))
             )
         );
     }
@@ -412,7 +417,9 @@ contract GuardedSponsor is ISponsor, IERC165 {
         if (!_isAdminSelector(sel)) revert OpNotAllowed(sel);
         if (sig.authPath.length != adminHeight) revert BadSignature();
         _useLeaf(root, sig.leafIndex);
-        if (!WotsVerifier.verify(root, adminPubSeed, sig.leafIndex, adminDigest(op, sig.leafIndex, deadline), sig.chains, sig.authPath)) {
+        if (!WotsVerifier.verify(
+                root, adminPubSeed, sig.leafIndex, adminDigest(op, sig.leafIndex, deadline), sig.chains, sig.authPath
+            )) {
             revert BadSignature();
         }
         emit AdminExecuted(sel, sig.leafIndex);
@@ -426,12 +433,13 @@ contract GuardedSponsor is ISponsor, IERC165 {
 
     function _isAdminSelector(bytes4 sel) private pure returns (bool) {
         return sel == this.setRule.selector || sel == this.setAllowlisted.selector || sel == this.setLimits.selector
-            || sel == this.setVoucherSigner.selector || sel == this.setPqRoot.selector || sel == this.setAdminRoot.selector
-            || sel == this.revokeSession.selector || sel == this.setPaused.selector
+            || sel == this.setVoucherSigner.selector || sel == this.setPqRoot.selector
+            || sel == this.setAdminRoot.selector || sel == this.revokeSession.selector || sel == this.setPaused.selector
             || sel == this.renounceToPostQuantum.selector || sel == this.requestWithdraw.selector
             || sel == this.claimWithdraw.selector || sel == this.setBlocked.selector
             || sel == this.revokeAllSessions.selector || sel == this.revokeVoucher.selector
-            || sel == this.burnLeaf.selector || sel == this.sweep.selector || sel == this.setRegistryMaxGasPrice.selector;
+            || sel == this.burnLeaf.selector || sel == this.sweep.selector
+            || sel == this.setRegistryMaxGasPrice.selector;
     }
 
     function _checkLimits(Limits memory l) private pure {
@@ -442,7 +450,10 @@ contract GuardedSponsor is ISponsor, IERC165 {
         }
     }
 
-    function setRule(address target, bytes4 selector, bool enabled, uint64 maxGas, uint128 maxValue) external onlyAdmin {
+    function setRule(address target, bytes4 selector, bool enabled, uint64 maxGas, uint128 maxValue)
+        external
+        onlyAdmin
+    {
         rules[target][selector] = Rule(enabled, maxGas, maxValue);
         emit RuleSet(target, selector, enabled, maxGas, maxValue);
     }

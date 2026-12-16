@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPublicClient, createWalletClient, http, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { main, type CliDeps } from '../src/cli.ts';
-import { defaultLimits, deployGuard, loadArtifact, type DeployPlan } from '../src/deploy.ts';
+import { defaultLimits, deployGuard, loadArtifact, proofConfigFor, type DeployPlan } from '../src/deploy.ts';
 import { runProof, type ProofConfig } from '../src/prove.ts';
 import { httpRequest } from '../src/rpc.ts';
 
@@ -211,5 +211,15 @@ describe.skipIf(!enabled)('local end-to-end: deploy, configure, check, prove (dr
       'a-app-revert': undefined,
     });
     expect(s.results.find((r) => r.id === 'a-app-revert')!.preflight.find((p) => p.id === 'body')?.status).toBe('fail');
+  });
+
+  it('the proof config written by deploy sends at the guard fee cap, and its dry run predicts every case', async () => {
+    const written = proofConfigFor({ guard, app, owner: privateKeyToAccount(DEPLOYER).address, steps: [] }, plan, ADDR);
+    expect(written.maxFee).toBe(FEE_CAP.toString());
+    const cfg: ProofConfig = { ...written, wrongTarget: registry };
+    const s = await runProof(cfg, { req, registry, keys: {}, sleep: async () => {}, log: () => {} }, { execute: false, statePath: join(dir, 'state-written.json') });
+    const blocked = s.results.filter((r) => r.blocked).map((r) => `${r.id}: ${r.blocked}`);
+    expect(blocked, blocked.join('\n')).toEqual([]);
+    expect(s.results.find((r) => r.id === 'b-control')).toMatchObject({ preflightOk: true, willPayError: undefined });
   });
 });

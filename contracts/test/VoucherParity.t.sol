@@ -21,7 +21,12 @@ contract VoucherParityTest is TestBase {
         GuardedSponsor.Limits memory lim = GuardedSponsor.Limits(10 gwei, 1 gwei, 1 days, 10, 1 ether, 0, 10 ether);
         // Run the constructor at the fixture address so the EIP-712 domain matches the TypeScript side.
         address at = vm.parseJsonAddress(j, ".verifyingContract");
-        vm.etch(at, abi.encodePacked(type(GuardedSponsor).creationCode, abi.encode(ISponsorRegistry(address(0xdead)), owner, lim)));
+        vm.etch(
+            at,
+            abi.encodePacked(
+                type(GuardedSponsor).creationCode, abi.encode(ISponsorRegistry(address(0xdead)), owner, lim)
+            )
+        );
         (bool ok, bytes memory runtime) = at.call("");
         require(ok, "constructor");
         vm.etch(at, runtime);

@@ -74,11 +74,15 @@ contract GuardedSponsorTest is TestBase {
     }
 
     // ------------------------------------------------------------ helpers
-    function ctxFor(address sender, address to, bytes memory data, uint64 gas, uint256 fee, uint256 prio, bytes memory payerData)
-        internal
-        view
-        returns (PaymentContext memory ctx)
-    {
+    function ctxFor(
+        address sender,
+        address to,
+        bytes memory data,
+        uint64 gas,
+        uint256 fee,
+        uint256 prio,
+        bytes memory payerData
+    ) internal view returns (PaymentContext memory ctx) {
         Call[] memory calls = new Call[](1);
         calls[0] = Call(to, 0, data);
         ctx = PaymentContext(block.chainid, sender, 0, gas, fee, prio, calls, payerData);
@@ -89,7 +93,14 @@ contract GuardedSponsorTest is TestBase {
     }
 
     function voucher(uint8 kind, uint256 nonce) internal view returns (GuardedSponsor.Voucher memory) {
-        return GuardedSponsor.Voucher(kind, uint64(block.timestamp + 600), nonce, uint64(block.timestamp + 3600), 3, uint128(3) * MAX_GAS * MAX_FEE);
+        return GuardedSponsor.Voucher(
+            kind,
+            uint64(block.timestamp + 600),
+            nonce,
+            uint64(block.timestamp + 3600),
+            3,
+            uint128(3) * MAX_GAS * MAX_FEE
+        );
     }
 
     function ecdsaPayerData(PaymentContext memory ctx, GuardedSponsor.Voucher memory v, uint256 pk)
@@ -102,7 +113,11 @@ contract GuardedSponsorTest is TestBase {
         return abi.encode(uint8(1), v, abi.encodePacked(r, s, vv));
     }
 
-    function wotsPayerData(PaymentContext memory ctx, GuardedSponsor.Voucher memory v) internal view returns (bytes memory) {
+    function wotsPayerData(PaymentContext memory ctx, GuardedSponsor.Voucher memory v)
+        internal
+        view
+        returns (bytes memory)
+    {
         bytes32 digest = sponsor.voucherDigest(ctx, ctx.calls[0], v);
         (bytes32[67] memory chains, bytes32[] memory path) = pq.sign(uint32(v.nonce), digest);
         return abi.encode(uint8(2), v, abi.encode(GuardedSponsor.WotsSig(uint32(v.nonce), chains, path)));
@@ -149,13 +164,18 @@ contract GuardedSponsorTest is TestBase {
 
     function test_rejectsChangedSelector() public {
         PaymentContext memory ctx = ctxFor(A, address(app), abi.encodeCall(Counter.other, ()), 100_000, 2 gwei, 0, "");
-        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.TargetNotAllowed.selector, address(app), Counter.other.selector));
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardedSponsor.TargetNotAllowed.selector, address(app), Counter.other.selector)
+        );
         pay(A, ctx);
     }
 
     function test_rejectsChangedTarget() public {
-        PaymentContext memory ctx = ctxFor(A, address(0xBEEF), abi.encodeCall(Counter.bump, (1)), 100_000, 2 gwei, 0, "");
-        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.TargetNotAllowed.selector, address(0xBEEF), Counter.bump.selector));
+        PaymentContext memory ctx =
+            ctxFor(A, address(0xBEEF), abi.encodeCall(Counter.bump, (1)), 100_000, 2 gwei, 0, "");
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardedSponsor.TargetNotAllowed.selector, address(0xBEEF), Counter.bump.selector)
+        );
         pay(A, ctx);
     }
 
@@ -163,7 +183,8 @@ contract GuardedSponsorTest is TestBase {
         PaymentContext memory signed = bumpCtx(C, "");
         GuardedSponsor.Voucher memory v = voucher(0, 7);
         bytes memory pd = ecdsaPayerData(signed, v, SIGNER_PK);
-        PaymentContext memory changed = ctxFor(C, address(app), abi.encodeCall(Counter.bump, (999)), 100_000, 2 gwei, 0, pd);
+        PaymentContext memory changed =
+            ctxFor(C, address(app), abi.encodeCall(Counter.bump, (999)), 100_000, 2 gwei, 0, pd);
         vm.expectRevert(GuardedSponsor.BadSignature.selector);
         pay(C, changed);
     }
@@ -176,13 +197,15 @@ contract GuardedSponsorTest is TestBase {
     }
 
     function test_rejectsGasAboveCap() public {
-        PaymentContext memory ctx = ctxFor(A, address(app), abi.encodeCall(Counter.bump, (1)), MAX_GAS + 1, 2 gwei, 0, "");
+        PaymentContext memory ctx =
+            ctxFor(A, address(app), abi.encodeCall(Counter.bump, (1)), MAX_GAS + 1, 2 gwei, 0, "");
         vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.GasCapExceeded.selector, MAX_GAS + 1, MAX_GAS));
         pay(A, ctx);
     }
 
     function test_rejectsPriorityFeeDrain() public {
-        PaymentContext memory ctx = ctxFor(A, address(app), abi.encodeCall(Counter.bump, (1)), 100_000, MAX_FEE, MAX_PRIO + 1, "");
+        PaymentContext memory ctx =
+            ctxFor(A, address(app), abi.encodeCall(Counter.bump, (1)), 100_000, MAX_FEE, MAX_PRIO + 1, "");
         vm.expectRevert(GuardedSponsor.FeeCapExceeded.selector);
         pay(A, ctx);
     }
@@ -245,8 +268,14 @@ contract GuardedSponsorTest is TestBase {
 
     function test_cooldown() public {
         GuardedSponsor.Limits memory l;
-        (l.maxFeePerGas, l.maxPriorityFeePerGas, l.periodSeconds, l.maxCallsPerPeriod, l.maxWeiPerPeriod,, l.poolWeiPerPeriod) =
-            sponsor.limits();
+        (
+            l.maxFeePerGas,
+            l.maxPriorityFeePerGas,
+            l.periodSeconds,
+            l.maxCallsPerPeriod,
+            l.maxWeiPerPeriod,,
+            l.poolWeiPerPeriod
+        ) = sponsor.limits();
         l.cooldownBlocks = 3;
         vm.prank(owner);
         sponsor.setLimits(l);
@@ -260,8 +289,14 @@ contract GuardedSponsorTest is TestBase {
     function test_lastSlotGoesToExactlyOne() public {
         // Pool budget with room for exactly one more worst-case call; two senders race for it.
         GuardedSponsor.Limits memory l;
-        (l.maxFeePerGas, l.maxPriorityFeePerGas, l.periodSeconds, l.maxCallsPerPeriod, l.maxWeiPerPeriod, l.cooldownBlocks,) =
-            sponsor.limits();
+        (
+            l.maxFeePerGas,
+            l.maxPriorityFeePerGas,
+            l.periodSeconds,
+            l.maxCallsPerPeriod,
+            l.maxWeiPerPeriod,
+            l.cooldownBlocks,
+        ) = sponsor.limits();
         l.poolWeiPerPeriod = uint128(100_000) * 2 gwei;
         l.maxWeiPerPeriod = l.poolWeiPerPeriod; // a sender cap may not exceed the pool
         vm.prank(owner);
@@ -321,7 +356,11 @@ contract GuardedSponsorTest is TestBase {
     }
 
     // ------------------------------------------------------------ post-quantum admin
-    function adminSig(bytes memory op, uint32 leaf, uint64 deadline) internal view returns (GuardedSponsor.WotsSig memory) {
+    function adminSig(bytes memory op, uint32 leaf, uint64 deadline)
+        internal
+        view
+        returns (GuardedSponsor.WotsSig memory)
+    {
         (bytes32[67] memory chains, bytes32[] memory path) = admin.sign(leaf, sponsor.adminDigest(op, leaf, deadline));
         return GuardedSponsor.WotsSig(leaf, chains, path);
     }
@@ -500,7 +539,6 @@ contract GuardedSponsorTest is TestBase {
     // ------------------------------------------------------------ gas: what each path costs the sponsor
     event log_named_uint(string key, uint256 val);
 
-
     /// @dev Calldata is encoded before the measurement, as the protocol supplies it, so the figure is
     ///      the willPay frame cost (first-touch storage writes included) plus a warm CALL.
     function measure(address as_, PaymentContext memory ctx) internal returns (uint256 used) {
@@ -676,7 +714,9 @@ contract GuardedSponsorTest is TestBase {
         reg = new MockRegistry();
         (,,,,,, uint128 pool) = sponsor.limits();
         (uint64 mf, uint64 mp, uint32 ps, uint32 mc, uint128 mw, uint32 cd,) = sponsor.limits();
-        sponsor = new GuardedSponsor(ISponsorRegistry(address(reg)), owner, GuardedSponsor.Limits(mf, mp, ps, mc, mw, cd, pool));
+        sponsor = new GuardedSponsor(
+            ISponsorRegistry(address(reg)), owner, GuardedSponsor.Limits(mf, mp, ps, mc, mw, cd, pool)
+        );
         (bytes32 ar, bytes32 as_) = (admin.root(), admin.pubSeed());
         vm.prank(owner);
         sponsor.setAdminRoot(ar, as_, 2);
@@ -709,7 +749,9 @@ contract GuardedSponsorTest is TestBase {
     function test_vaultMaxGasPriceCannotExceedFeeCap() public {
         MockRegistry reg = guardOnMockRegistry();
         vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(GuardedSponsor.GasPriceAboveFeeCap.selector, uint256(MAX_FEE) + 1, MAX_FEE));
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardedSponsor.GasPriceAboveFeeCap.selector, uint256(MAX_FEE) + 1, MAX_FEE)
+        );
         sponsor.setRegistryMaxGasPrice(uint256(MAX_FEE) + 1);
         vm.prank(owner);
         sponsor.setRegistryMaxGasPrice(0); // P = 0 is a valid stop: the node admits nothing
@@ -780,7 +822,11 @@ contract GuardedSponsorTest is TestBase {
     }
 
     // ------------------------------------------------------------ edge cases from the contract review
-    function limitsWith(uint32 calls, uint128 senderWei, uint128 poolWei) internal view returns (GuardedSponsor.Limits memory l) {
+    function limitsWith(uint32 calls, uint128 senderWei, uint128 poolWei)
+        internal
+        view
+        returns (GuardedSponsor.Limits memory l)
+    {
         (l.maxFeePerGas, l.maxPriorityFeePerGas, l.periodSeconds,,, l.cooldownBlocks,) = sponsor.limits();
         l.maxCallsPerPeriod = calls;
         l.maxWeiPerPeriod = senderWei;
@@ -796,6 +842,49 @@ contract GuardedSponsorTest is TestBase {
         vm.expectRevert(GuardedSponsor.SenderBudgetExceeded.selector);
         pay(A, bumpCtx(A, ""));
         for (uint256 i; i < 3; ++i) assertTrue(pay(B, bumpCtx(B, "")), "B has its own 3");
+    }
+
+    /// Micro-pool mode (deploy --micro-pool): the pool holds exactly one reservation at the gas and fee cap.
+    function microPool(uint64 gasCap) internal {
+        uint128 one = uint128(gasCap) * MAX_FEE;
+        GuardedSponsor.Limits memory l = limitsWith(1, one, one);
+        l.periodSeconds = 30 days;
+        vm.startPrank(owner);
+        sponsor.setLimits(l);
+        sponsor.setRule(address(app), Counter.bump.selector, true, gasCap, 0);
+        vm.stopPrank();
+    }
+
+    function test_microPoolApprovesOneOfTwoSameBlockRequestsAtTheCap() public {
+        microPool(100_000);
+        // a real chain's clock: the first charge then starts the 30-day period (a period start of 0 is
+        // already over once timestamp >= 30 days, which is always true outside a test)
+        vm.warp(1_800_000_000);
+        PaymentContext memory a = ctxFor(A, address(app), abi.encodeCall(Counter.bump, (5)), 100_000, MAX_FEE, 0, "");
+        PaymentContext memory b = ctxFor(B, address(app), abi.encodeCall(Counter.bump, (6)), 100_000, MAX_FEE, 0, "");
+        uint256 blk = block.number;
+        assertTrue(pay(A, a), "the first request in the block fills the pool");
+        vm.expectRevert(GuardedSponsor.PoolBudgetExceeded.selector);
+        pay(B, b);
+        assertEq(block.number, blk, "both in one block");
+        assertEq(sponsor.poolWeiUsed(), uint128(100_000) * MAX_FEE, "pool holds exactly one reservation");
+        (, uint32 calls, uint128 spent,) = sponsor.budgets(B);
+        assertEq(calls, 0, "the loser's call count is untouched");
+        assertEq(spent, 0, "the loser's budget is untouched");
+        vm.warp(block.timestamp + 29 days);
+        vm.expectRevert(GuardedSponsor.PoolBudgetExceeded.selector);
+        pay(B, b);
+        vm.warp(block.timestamp + 1 days);
+        assertTrue(pay(B, b), "only a new 30-day period refills it");
+    }
+
+    /// The pool counts wei, not calls: two requests that each reserve half the cap both fit. The race is
+    /// therefore sent at the gas cap and the fee cap (proof config raceGas = the rule's maxGas).
+    function test_microPoolAdmitsTwoHalfSizeRequests_raceMustUseTheCap() public {
+        microPool(100_000);
+        assertTrue(pay(A, ctxFor(A, address(app), abi.encodeCall(Counter.bump, (5)), 50_000, MAX_FEE, 0, "")), "A half");
+        assertTrue(pay(B, ctxFor(B, address(app), abi.encodeCall(Counter.bump, (6)), 50_000, MAX_FEE, 0, "")), "B half");
+        assertEq(sponsor.poolWeiUsed(), uint128(100_000) * MAX_FEE, "two halves filled the one-request pool");
     }
 
     function test_poolRejectionDoesNotSpendTheSenderBudget() public {

@@ -102,17 +102,27 @@ describe('MCP server: protocol', () => {
     expect(r.result!.protocolVersion).toBe('2025-06-18');
   });
 
-  it('tools/list: six tools with closed schemas, none exposing an RPC url, a key or a force switch', async () => {
+  it('tools/list: seven tools with closed schemas, none exposing an RPC url, a key or a force switch', async () => {
     const r = (await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, deps(world()))) as Reply;
     const tools = (r.result as unknown as { tools: { name: string; description: string; inputSchema: { additionalProperties: boolean; properties: Record<string, unknown>; required: string[] } }[] }).tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(['lk_explain', 'lk_monitor', 'lk_preflight', 'lk_send_gasless', 'lk_who_paid', 'lk_why']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['lk_explain', 'lk_monitor', 'lk_preflight', 'lk_report', 'lk_send_gasless', 'lk_who_paid', 'lk_why']);
     for (const t of tools) {
       expect(t.description.length).toBeGreaterThan(20);
       expect(t.inputSchema.additionalProperties).toBe(false);
       for (const p of Object.keys(t.inputSchema.properties)) expect(p).not.toMatch(/rpc|key|force|registry|seed/i);
     }
     expect(tools.find((t) => t.name === 'lk_preflight')!.inputSchema.required).toEqual(['sender', 'to', 'payer']);
-    expect(TOOLS.length).toBe(6);
+    expect(TOOLS.length).toBe(7);
+  });
+
+  it('lk_report: read-only spend report from Sponsored events or tx hashes; no block scan for agents', () => {
+    const report = TOOLS.find((t) => t.name === 'lk_report')!;
+    expect(report.sends).toBeFalsy();
+    expect(Object.keys(report.params)).not.toContain('scan');
+    expect(toArgv(report, { sponsor: SPONSOR, fromBlock: 10, toBlock: 20 })).toEqual(['report', '--json', '--from-block=10', '--to-block=20', '--', SPONSOR]);
+    const h = `0x${'ab'.repeat(32)}`;
+    expect(toArgv(report, { sponsor: SPONSOR, hashes: [h] })).toEqual(['report', '--json', '--', SPONSOR, h]);
+    expect(() => toArgv(report, { fromBlock: 1, toBlock: 2 })).toThrow(/sponsor is required/);
   });
 
   it('notifications and client responses get no reply; ping gets an empty result', async () => {

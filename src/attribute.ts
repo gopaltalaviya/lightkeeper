@@ -134,6 +134,23 @@ async function loadBlock(rpc: RpcClient, block: bigint): Promise<(TxAttribution 
   );
 }
 
+/**
+ * Hashes of the sponsored (0x53) transactions in `block` that name `payer`, in block order. Reads only the
+ * block (and a raw tx where the RPC omits the payer field), no receipts: used to scan a range for a sponsor
+ * that emits no events of its own.
+ */
+export async function sponsoredInBlock(rpc: RpcClient, block: bigint, payer: Address): Promise<Hex[]> {
+  const blk = (await rpc.request({ method: 'eth_getBlockByNumber', params: [hex(block), true] })) as { transactions: Json[] } | null;
+  if (!blk) throw new Error(`block ${block} not found`);
+  const out: Hex[] = [];
+  for (const txj of blk.transactions) {
+    if ((txj.type ?? '0x0') !== '0x53') continue;
+    const p = await parties(rpc, txj);
+    if (p.payer.toLowerCase() === payer.toLowerCase()) out.push(txj.hash as Hex);
+  }
+  return out;
+}
+
 /** True when a SponsorRegistry log in `block` names `payer` (a lock, withdrawal or claim touched the vault). */
 async function vaultWritten(rpc: RpcClient, registry: Address, payer: Address, block: bigint): Promise<boolean> {
   const logs = (await rpc.request({

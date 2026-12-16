@@ -22,13 +22,17 @@ jobs:
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          # pinned: forge fmt output can change between releases
+          version: v1.10.0
 
       - name: Install (also builds dist/)
         run: npm ci
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Contract formatting
+        run: cd contracts && forge fmt --check
 
       - name: Contract tests (unit, fuzz, model-based)
         run: npm run test:contracts

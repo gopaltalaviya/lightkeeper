@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeFunctionData, keccak256, parseAbi, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { cases, loadState, renderProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
+import { decodeSponsoredTx } from '../src/tx.ts';
 
 const key = (w: string) => keccak256(toHex(`prove test ${w}`));
 const KEYS: Record<Who, Hex> = { A: key('A'), B: key('B'), C: key('C') };
@@ -426,5 +427,92 @@ describe('proof runner', () => {
       expect(md).toContain('B sends a valid sponsored call');
     });
   });
-});
 
+  describe('fees from the config (a sponsor with a fee cap below 2 x base fee)', () => {
+    it('sends every sponsored case at the configured maxFee and tip', async () => {
+      const c = chain();
+      await runProof(cfg({ maxFee: '1000000000', tip: '0' }), deps(c.req), { execute: true, statePath, only: ['b-control', 'a-app-revert'] });
+      expect(c.sent).toHaveLength(2);
+      for (const raw of c.sent) expect(decodeSponsoredTx(raw as Hex)).toMatchObject({ maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 0n });
+    });
+
+    it('keeps the default fee (2 x base + tip) when the config sets none', async () => {
+      const c = chain();
+      await runProof(cfg(), deps(c.req), { execute: true, statePath, only: ['b-control'] });
+      expect(decodeSponsoredTx(c.sent[0] as Hex).maxFeePerGas).toBe(2_000_000_000n);
+    });
+
+    it('refuses a maxFee below the current base fee before anything is sent, also in a dry run', async () => {
+      const c = chain();
+      await expect(runProof(cfg({ maxFee: '999999999' }), deps(c.req), { execute: false, statePath })).rejects.toThrow(/maxFee 999999999 is below the current base fee 1000000000/);
+      await expect(runProof(cfg({ maxFee: '999999999' }), deps(c.req), { execute: true, statePath })).rejects.toThrow(/below the current base fee/);
+      expect(c.sent).toHaveLength(0);
+    });
+
+    it('refuses malformed fee settings and a tip above maxFee', async () => {
+      const c = chain();
+      await expect(runProof(cfg({ maxFee: '1e9' }), deps(c.req), { execute: false, statePath })).rejects.toThrow(/maxFee must be a whole number of wei/);
+      await expect(runProof(cfg({ maxFee: '1000000000', tip: '-1' }), deps(c.req), { execute: false, statePath })).rejects.toThrow(/tip must be a whole number of wei/);
+      await expect(runProof(cfg({ maxFee: '1000000000', tip: '1000000001' }), deps(c.req), { execute: false, statePath })).rejects.toThrow(/tip .* is above maxFee/);
+    });
+  });
+
+  describe('micro-pool race settings', () => {
+    it('sends both racing requests with the configured race gas (the pool is sized for one request at the cap)', async () => {
+      const c = chain();
+      await runProof(cfg({ microPool: true, raceGas: '150000' }), deps(c.req), { execute: true, statePath, only: ['race-a', 'race-b'] });
+      expect(c.sent.map((raw) => decodeSponsoredTx(raw as Hex).gasLimit)).toEqual([150_000n, 150_000n]);
+    });
+
+    it('defaults the race gas to 200000', async () => {
+      const c = chain();
+      await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a', 'race-b'] });
+      expect(c.sent.map((raw) => decodeSponsoredTx(raw as Hex).gasLimit)).toEqual([200_000n, 200_000n]);
+    });
+
+    it('refuses a malformed race gas', async () => {
+      const c = chain();
+      await expect(runProof(cfg({ microPool: true, raceGas: '0x30d40' }), deps(c.req), { execute: false, statePath })).rejects.toThrow(/raceGas must be a whole number/);
+    });
+
+    it('calls 0 of 2 approved inconclusive in the report: the rule holds, but nothing shows the pool admitted one', async () => {
+      const c = chain();
+      const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a', 'race-b'] });
+      const none = { ...s, results: s.results.map((r) => ({ ...r, hash: undefined, outcome: 'rejected' as const })) };
+      const md = await renderProof(cfg({ microPool: true }), none, async () => null, REGISTRY, 'https://e.x');
+      expect(md).toMatch(/Approved: 0 of 2/);
+      expect(md).toMatch(/inconclusive/);
+      expect(md).not.toMatch(/Approved: 0 of 2[^\n]*holds ✅/);
+    });
+  });
+
+  describe('race review fixes', () => {
+    it('a micro-pool config runs only the race (other cases would spend the one-request pool first)', () => {
+      expect(cases(cfg({ microPool: true })).map((c) => c.id)).toEqual(['race-a', 'race-b']);
+    });
+
+    it('does not send the race when either racer would be declined on its own (nothing to race for)', async () => {
+      const c = chain(() => '0x1', [ADDR.B]);
+      const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'] });
+      expect(c.sent).toHaveLength(0);
+      expect(s.results.find((r) => r.id === 'race-b')!.blocked).toMatch(/each racer must pass preflight on its own/);
+      expect(s.results.every((r) => !r.executed)).toBe(true);
+    });
+
+    it('counts a sponsor-approved call whose app reverted as approved: two approvals violate the rule', async () => {
+      const c = chain();
+      const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'] });
+      const both = { ...s, results: s.results.map((r) => ({ ...r, hash: undefined, outcome: (r.id === 'race-a' ? 'success' : 'reverted') as 'success' | 'reverted' })) };
+      const md = await renderProof(cfg({ microPool: true }), both, async () => null, REGISTRY, 'https://e.x');
+      expect(md).toMatch(/Approved: 2 of 2.*violated/);
+    });
+
+    it('only settled racers count in "of N"', async () => {
+      const c = chain();
+      const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'] });
+      const half = { ...s, results: s.results.map((r) => ({ ...r, hash: undefined, outcome: (r.id === 'race-a' ? 'success' : 'not mined') as 'success' | 'not mined' })) };
+      const md = await renderProof(cfg({ microPool: true }), half, async () => null, REGISTRY, 'https://e.x');
+      expect(md).toMatch(/Approved: 1 of 1 settled/);
+    });
+  });
+});

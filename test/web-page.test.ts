@@ -72,6 +72,19 @@ describe('console page', () => {
     expect(script).toMatch(/remaining/);
   });
 
+  it('counts sponsored calls only where the sponsor emits Sponsored events; otherwise says why there is no count', () => {
+    const fn = script.slice(script.indexOf('function sponsoredCount('), script.indexOf('/* end sponsoredCount */'));
+    const sponsoredCount = new Function(`${fn}; return sponsoredCount;`)() as (logs: unknown, isGuard: boolean, burned: bigint | null) => { n: number | null; note: string | null };
+    // a plain sponsor (ChallengeSponsor) emits no Sponsored events: an empty log is not "0 calls"
+    expect(sponsoredCount([], false, 10n)).toEqual({ n: null, note: 'not counted: this sponsor emits no Sponsored events' });
+    expect(sponsoredCount([{}, {}], true, 10n)).toEqual({ n: 2, note: null });
+    expect(sponsoredCount(null, true, 10n)).toEqual({ n: null, note: 'not counted: the event log could not be read' });
+    expect(sponsoredCount([], true, 0n)).toEqual({ n: 0, note: null });
+    expect(sponsoredCount([], true, 10n)).toEqual({ n: 0, note: 'the vault fell with no sponsored call: not spent on sponsorship' });
+    expect(script).toMatch(/sponsoredCount\(logs, !!guard, /);
+    expect(script).not.toMatch(/Sponsored calls<\/dt><dd>\$\{r\.txCount \?\? '–'\}/);
+  });
+
   it('loads nothing from another origin (no CDN, fonts or trackers)', () => {
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href="https?:/i);

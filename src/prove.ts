@@ -41,6 +41,38 @@ export interface ProofConfig {
   microPool?: boolean;
   /** payer_data C sends while claiming A's authorisation (e.g. a voucher issued to A). Default: abi.encode(A). */
   spoofPayerData?: Hex;
+  /**
+   * maxFeePerGas for every sponsored case, in wei. Default: 2 x the latest base fee + tip. Set it to the
+   * sponsor's fee cap when that cap is below 2 x base fee (a GuardedSponsor deployed with the defaults).
+   */
+  maxFee?: string;
+  /** maxPriorityFeePerGas for every sponsored case, in wei. Default 0. */
+  tip?: string;
+  /**
+   * gasLimit of both racing requests (micro-pool case). A GuardedSponsor pool counts wei, not calls, so the
+   * race must be sent at the gas cap the pool is sized for. Default 200000.
+   */
+  raceGas?: string;
+}
+
+const wei = (v: string | undefined, name: string): bigint | undefined => {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string' || !/^\d+$/.test(v)) throw new Error(`${name} must be a whole number ${name === 'raceGas' ? 'of gas' : 'of wei'} as a string, e.g. "${name === 'raceGas' ? '200000' : '1000000000'}"`);
+  return BigInt(v);
+};
+
+/** The configured fees, checked against the chain's current base fee before anything is built or sent. */
+async function configuredFees(cfg: ProofConfig, req: ProveDeps['req']): Promise<{ maxFee?: bigint; tip?: bigint }> {
+  const maxFee = wei(cfg.maxFee, 'maxFee');
+  const tip = wei(cfg.tip, 'tip');
+  if (cfg.microPool && raceGas(cfg) === 0n) throw new Error('raceGas must be a whole number of gas above 0');
+  if (maxFee !== undefined && tip !== undefined && tip > maxFee) throw new Error(`tip ${tip} is above maxFee ${maxFee}`);
+  if (maxFee !== undefined) {
+    const block = (await req('eth_getBlockByNumber', ['latest', false])) as { baseFeePerGas?: string };
+    const base = BigInt(block.baseFeePerGas ?? '0x0');
+    if (maxFee < base) throw new Error(`maxFee ${maxFee} is below the current base fee ${base}: no case could be included; raise maxFee (and the sponsor's fee cap)`);
+  }
+  return { maxFee, tip };
 }
 
 export interface CaseDef {
@@ -61,6 +93,13 @@ const callData = (cfg: ProofConfig, arg: bigint): Hex => {
   const fn = (abi[0] as { name: string }).name;
   return encodeFunctionData({ abi, functionName: fn, args: [arg] });
 };
+
+/** A racer the sponsor approved: it paid, whether the app call then succeeded or reverted. */
+const approved = (r: { outcome?: string }) => r.outcome === 'success' || r.outcome === 'reverted';
+/** A racer with a final outcome (mined, or rejected); an unsettled one is not counted either way. */
+const settled = (r: { outcome?: string }) => r.outcome === 'success' || r.outcome === 'reverted' || r.outcome === 'rejected';
+
+const raceGas = (cfg: ProofConfig): bigint => wei(cfg.raceGas, 'raceGas') ?? 200_000n;
 
 export function cases(cfg: ProofConfig): CaseDef[] {
   const list: CaseDef[] = [
@@ -87,9 +126,11 @@ export function cases(cfg: ProofConfig): CaseDef[] {
     { id: 'interleaved-b', boundary: 'B: fee attribution and quota', title: 'A and B interleaved: B', who: 'B', expect: 'success', group: 'interleaved', spec: (c) => ({ to: c.app, data: callData(c, 4n) }) },
   ];
   if (cfg.microPool) {
+    // A micro-pool sponsor holds one request: any other case would spend it before the race.
+    list.length = 0;
     list.push(
-      { id: 'race-a', boundary: 'C: concurrency (bonus)', title: 'Micro-pool race: A', who: 'A', expect: 'success', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 5n), gas: 200_000n }) },
-      { id: 'race-b', boundary: 'C: concurrency (bonus)', title: 'Micro-pool race: B (at most one of the two may be approved)', who: 'B', expect: 'rejected', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 6n), gas: 200_000n }) },
+      { id: 'race-a', boundary: 'C: concurrency (bonus)', title: 'Micro-pool race: A', who: 'A', expect: 'success', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 5n), gas: raceGas(c) }) },
+      { id: 'race-b', boundary: 'C: concurrency (bonus)', title: 'Micro-pool race: B (at most one of the two may be approved)', who: 'B', expect: 'rejected', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 6n), gas: raceGas(c) }) },
     );
   }
   return list;
@@ -311,9 +352,9 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
     }
     if (r.payerUnclear) r.pass = false;
   }
-  const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && r.outcome !== undefined);
+  const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && settled(r));
   if (race.length && race.some((r) => ids.has(r.id))) {
-    const ok = race.filter((r) => r.outcome === 'success').length <= 1;
+    const ok = race.filter(approved).length <= 1;
     // the race rule decides which outcome is acceptable, but never clears a failed payer or quota check
     const failedCheck = (r: CaseResult) =>
       !!r.payerUnclear || !!r.quotaCheck?.startsWith('quota changed') || !!r.quotaCheck?.startsWith('the sender paid');
@@ -331,9 +372,12 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
  * not sent (quotas are fixed). Returns the reason when it does not.
  */
 export function predictionMismatch(c: CaseDef, checks: { id: string; status: string }[]): string | undefined {
-  if (c.direct || c.group === 'race') return undefined; // self-paid probe; race outcome is relational
+  if (c.direct) return undefined; // self-paid probe
   const st = (id: string) => checks.find((x) => x.id === id)?.status;
   const failing = checks.filter((x) => x.status === 'fail').map((x) => x.id);
+  // The race outcome is relational, but only if each racer would be approved on its own; a racer that
+  // is declined anyway shows nothing about concurrency and would only cost its sender gas.
+  if (c.group === 'race') return failing.length ? `each racer must pass preflight on its own, this one fails: ${failing.join(', ')}` : undefined;
   const others = failing.filter((id) => id !== 'willPay' && id !== 'body' && id !== 'gas');
   if (c.expect === 'success' && failing.length) return `expects success but preflight fails: ${failing.join(', ')}`;
   if (c.expect === 'rejected') {
@@ -394,6 +438,7 @@ function expandGroups(all: CaseDef[], only?: string[]): CaseDef[] {
  */
 export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execute: boolean; statePath: string; only?: string[]; force?: boolean }): Promise<ProofState> {
   const all = expandGroups(cases(cfg), opts.only);
+  const fees = await configuredFees(cfg, deps.req);
   const prev = loadState(opts.statePath);
   const chainId = BigInt((await deps.req('eth_chainId', [])) as string).toString();
   if (prev && (prev.chainId !== chainId || prev.sponsor.toLowerCase() !== cfg.sponsor.toLowerCase())) {
@@ -470,7 +515,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     const nonces = new Map<Who, bigint>();
     for (const c of batch) {
       const sender = cfg.accounts[c.who];
-      const spec = { ...c.spec(cfg, deps.registry), payer: cfg.sponsor };
+      const spec = { maxFee: fees.maxFee, tip: fees.tip, ...c.spec(cfg, deps.registry), payer: cfg.sponsor };
       if (nonces.has(c.who)) spec.nonce = nonces.get(c.who)! + 1n;
       const built = await buildTx(deps.req, sender, spec);
       if (c.direct) {
@@ -637,8 +682,15 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
     out.push('### In-block execution order (concurrency bonus)', '');
     const order = [...race].sort((a, b) => Number(a.block ?? Infinity) - Number(b.block ?? Infinity) || Number(a.txIndex ?? Infinity) - Number(b.txIndex ?? Infinity));
     for (const r of order) out.push(`- ${r.id} (${r.who}): ${r.block ? `block ${r.block}, index ${r.txIndex ?? '?'}` : 'not included'} → ${r.outcome}`);
-    const wins = race.filter((r) => r.outcome === 'success').length;
-    out.push('', `Approved: ${wins} of ${race.length} (at most one may be approved: ${wins <= 1 ? 'holds ✅' : 'violated ❌'}).`, '');
+    const done = race.filter(settled);
+    const wins = done.filter(approved).length;
+    const verdict =
+      wins > 1
+        ? 'violated ❌'
+        : wins === 1
+          ? 'holds ✅'
+          : 'holds, but inconclusive: neither request was approved, so nothing shows the pool admitting one';
+    out.push('', `Approved: ${wins} of ${done.length} settled (at most one may be approved: ${verdict}).`, '');
   }
 
   const mined = state.results.filter((r) => r.executed && r.hash && (r.outcome === 'success' || r.outcome === 'reverted' || (r.outcome === 'rejected' && r.block))).map((r) => r.hash!) as Hex[];

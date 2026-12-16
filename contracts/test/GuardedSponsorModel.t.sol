@@ -70,8 +70,9 @@ contract GuardedSponsorModelTest is TestBase {
 
         // D opens a session with a zero-cost voucher call (worst = 0), then the model reads the state.
         PaymentContext memory ctx = _ctx(senders[3], 0, 0, 0);
-        GuardedSponsor.Voucher memory v =
-            GuardedSponsor.Voucher(1, uint64(block.timestamp + 600), 7, uint64(block.timestamp + 3 days), 3, uint128(1) * MAX_GAS * MAX_FEE); // small: runs out before the sender cap
+        GuardedSponsor.Voucher memory v = GuardedSponsor.Voucher(
+            1, uint64(block.timestamp + 600), 7, uint64(block.timestamp + 3 days), 3, uint128(1) * MAX_GAS * MAX_FEE
+        ); // small: runs out before the sender cap
         (uint8 vv, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, sponsor.voucherDigest(ctx, ctx.calls[0], v));
         ctx.payerData = abi.encode(uint8(1), v, abi.encodePacked(r, s, vv));
         vm.prank(senders[3]);
@@ -81,7 +82,11 @@ contract GuardedSponsorModelTest is TestBase {
         mPoolUsed = sponsor.poolWeiUsed();
     }
 
-    function _ctx(address sender, uint64 gas, uint256 fee, uint256 prio) internal view returns (PaymentContext memory ctx) {
+    function _ctx(address sender, uint64 gas, uint256 fee, uint256 prio)
+        internal
+        view
+        returns (PaymentContext memory ctx)
+    {
         Call[] memory calls = new Call[](1);
         calls[0] = Call(address(app), 0, abi.encodeCall(Counter.bump, (1)));
         ctx = PaymentContext(block.chainid, sender, 0, gas, fee, prio, calls, "");
@@ -96,7 +101,11 @@ contract GuardedSponsorModelTest is TestBase {
 
     /// Reference model: would this call be approved, and with which new state? Written from the policy
     /// rules, not from the contract code paths.
-    function _model(uint256 who, uint64 gas, uint256 fee, uint256 prio) internal view returns (bool ok, MBudget memory b, MSession memory s, uint64 ps, uint128 pu) {
+    function _model(uint256 who, uint64 gas, uint256 fee, uint256 prio)
+        internal
+        view
+        returns (bool ok, MBudget memory b, MSession memory s, uint64 ps, uint128 pu)
+    {
         address a = senders[who];
         b = mb[a];
         s = ms[a];
@@ -111,7 +120,9 @@ contract GuardedSponsorModelTest is TestBase {
             s.weiLeft -= uint128(worst);
         }
         if (b.lastBlock != 0 && block.number < uint256(b.lastBlock) + COOLDOWN) return (false, b, s, ps, pu);
-        if (block.timestamp >= uint256(b.periodStart) + PERIOD) (b.periodStart, b.calls, b.spent) = (uint64(block.timestamp), 0, 0);
+        if (block.timestamp >= uint256(b.periodStart) + PERIOD) {
+            (b.periodStart, b.calls, b.spent) = (uint64(block.timestamp), 0, 0);
+        }
         if (b.calls + 1 > MAX_CALLS || uint256(b.spent) + worst > MAX_WEI) return (false, b, s, ps, pu);
         b.calls += 1;
         b.spent += uint128(worst);
@@ -167,7 +178,10 @@ contract GuardedSponsorModelTest is TestBase {
     function _checkState(address a) internal view {
         // state must match the model exactly
         (uint64 cps, uint32 cc, uint128 csp, uint64 clb) = sponsor.budgets(a);
-        assertTrue(cps == mb[a].periodStart && cc == mb[a].calls && csp == mb[a].spent && clb == mb[a].lastBlock, "budget state drift");
+        assertTrue(
+            cps == mb[a].periodStart && cc == mb[a].calls && csp == mb[a].spent && clb == mb[a].lastBlock,
+            "budget state drift"
+        );
         (uint64 su, uint32 scl, uint128 swl) = sponsor.sessions(a);
         assertTrue(su == ms[a].until && scl == ms[a].callsLeft && swl == ms[a].weiLeft, "session state drift");
         assertEq(sponsor.poolWeiUsed(), mPoolUsed, "pool state drift");
@@ -175,7 +189,10 @@ contract GuardedSponsorModelTest is TestBase {
         assertTrue(sponsor.poolWeiUsed() <= POOL_WEI, "pool cap exceeded");
         assertTrue(csp <= MAX_WEI && cc <= MAX_CALLS, "sender cap exceeded");
         // pool windows never overlap, so time T holds at most floor(T / PERIOD) + 1 of them
-        assertTrue(approvedWei <= ((block.timestamp - startTime) / PERIOD + 1) * uint256(POOL_WEI), "total spend above any possible pool allowance");
+        assertTrue(
+            approvedWei <= ((block.timestamp - startTime) / PERIOD + 1) * uint256(POOL_WEI),
+            "total spend above any possible pool allowance"
+        );
     }
 
     /// The budget window resets at exactly periodStart + PERIOD (not one second later), and not before.

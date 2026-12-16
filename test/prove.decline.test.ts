@@ -177,7 +177,8 @@ describe('a sponsor decline that is still included (status 0, the sender pays)',
   it('the race rule never clears a failed check: a declined racer whose quota moved still fails', async () => {
     // B is declined (pays its own fee) but its quota moves anyway; A is approved and its call reverts.
     const c = chain({ decline: [ADDR.B], quota: (b) => (b === '0x65' ? 600n : 1000n) });
-    const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'] });
+    // preflight predicts B's decline, so the race is blocked unless forced; forced here to test the judging
+    const s = await runProof(cfg({ microPool: true }), deps(c.req), { execute: true, statePath, only: ['race-a'], force: true });
     const byId = Object.fromEntries(s.results.map((r) => [r.id, r]));
     expect(byId['race-b']).toMatchObject({ outcome: 'rejected', pass: false });
     expect(byId['race-b'].quotaCheck).toMatch(/quota changed/);

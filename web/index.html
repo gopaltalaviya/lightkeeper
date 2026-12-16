@@ -1163,6 +1163,16 @@ function assess({ locked, pending, lockedThen, seconds, txCount }) {
   return { status, reasons, burnPerHour, runwayHours, runwayTxs, burned };
 }
 
+// Sponsored events come from GuardedSponsor only. For any other sponsor an empty log says nothing about the
+// number of calls, so it is reported as not counted, with the reason, instead of as 0.
+function sponsoredCount(logs, isGuard, burned) {
+  if (!isGuard) return { n: null, note: 'not counted: this sponsor emits no Sponsored events' };
+  if (!Array.isArray(logs)) return { n: null, note: 'not counted: the event log could not be read' };
+  if (logs.length === 0 && burned !== null && burned > 0n) return { n: 0, note: 'the vault fell with no sponsored call: not spent on sponsorship' };
+  return { n: logs.length, note: null };
+}
+/* end sponsoredCount */
+
 async function inspect(sponsor, accounts) {
   const reg = cfg.registry;
   const tip = BigInt(await rpc('eth_blockNumber'));
@@ -1181,12 +1191,13 @@ async function inspect(sponsor, accounts) {
   const w0 = (d) => (d && d !== '0x' ? word(d, 0) : 0n);
   const locked = w0(lockedR), lockedThen = thenR ? w0(thenR) : locked, pending = pendR ? w0(pendR) : 0n;
   const now = BigInt(tTo.timestamp), seconds = Number(now - BigInt(tFrom.timestamp));
-  const txCount = Array.isArray(logs) ? logs.length : undefined;
   const guard = lim && lim.length >= 2 + 64 * 7 ? {
     maxFee: word(lim, 0), maxTip: word(lim, 1), period: word(lim, 2), maxCalls: word(lim, 3), maxWei: word(lim, 4), cooldown: word(lim, 5), pool: word(lim, 6),
     owner: own ? '0x' + own.slice(26) : null, paused: pau ? word(pau, 0) === 1n : null, voucherSigner: vs ? '0x' + vs.slice(26) : null,
     pq: pq ? pq !== '0x' + '0'.repeat(64) : null, poolUsed: pUsed ? word(pUsed, 0) : 0n, poolStart: pStart ? word(pStart, 0) : 0n,
   } : null;
+  const count = sponsoredCount(logs, !!guard, lockedThen <= locked ? null : lockedThen - locked);
+  const txCount = count.n ?? undefined;
   const acct = await Promise.all(accounts.map(async ([name, a]) => {
     const [bal, al, bl, bu, rb] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null,
       // a plain sponsor (such as the challenge's) may still expose a per-sender budget getter
@@ -1197,7 +1208,7 @@ async function inspect(sponsor, accounts) {
     const remaining = rb && rb.length === 66 ? word(rb, 0) : null;
     return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null, remaining };
   }));
-  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, seconds, now, guard, acct, health: assess({ locked, pending, lockedThen, seconds, txCount }) };
+  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, count, seconds, now, guard, acct, health: assess({ locked, pending, lockedThen, seconds, txCount }) };
 }
 
 const meter = (used, cap) => {
@@ -1217,8 +1228,8 @@ function renderConsole(r, quiet = false) {
     <dt>Sponsor</dt><dd>${esc(short(r.sponsor))}${copyBtn(r.sponsor)} <a href="${esc(cfg.explorer)}/address/${esc(r.sponsor)}" target="_blank" rel="noopener">↗</a></dd></dl></div>`;
   html += `<div class="card c4"><h4>Runway <span class="mono">last ${num(r.tip - r.from)} blocks</span></h4>
     <div class="big">${h.runwayHours !== null ? (h.runwayHours > 999 ? '999+' : h.runwayHours.toFixed(1)) + '<small>hours</small>' : '—<small>no spend</small>'}</div>
-    <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PROS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.txCount ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
-    ${h.reasons.length ? `<ul class="reasons">${h.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
+    <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PROS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.count.n ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
+    ${h.reasons.length || r.count.note ? `<ul class="reasons">${[...h.reasons, ...(r.count.note ? [r.count.note[0].toUpperCase() + r.count.note.slice(1) + '.'] : [])].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
   if (g) {
     html += `<div class="card c4"><h4>Policy <span>${g.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
       <div class="big">${fmtWei(poolUsed, 5)}<small>/ ${fmtWei(g.pool, 4)} pool</small></div>${meter(poolUsed, g.pool)}

@@ -8,10 +8,10 @@ It has four parts:
 
 | Part | What it does |
 |---|---|
-| **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_why`, `lk_monitor`, `lk_explain`. Read-only unless you switch sending on. |
+| **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_why`, `lk_monitor`, `lk_report`, `lk_explain`. Read-only unless you switch sending on. |
 | **SDK** (`src/`) | Encodes and signs `0x53` transactions. Runs preflight checks, including the gas that `willPay` takes out of the transaction's gasLimit. Attributes fees by settlement. Monitors a sponsor's pool. Builds vouchers. Keeps the state of one-time keys. |
 | **GuardedSponsor** (`contracts/`) | A `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
-| **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
+| **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `report`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
 
 ## Verify it in five minutes
 
@@ -123,6 +123,20 @@ Preflight uses the same view before sending. A decline names its rule (`sponsor 
 
 `lk monitor <sponsor...>` reports the locked balance, any pending withdrawal, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
 
+### Spend report
+
+```sh
+lk report <sponsor> --from-block 34297900 --to-block 34298100          # GuardedSponsor: from its Sponsored events
+lk report <sponsor> --from-block 34297900 --to-block 34298100 --scan   # any sponsor: reads every block (at most 2,000)
+lk report <sponsor> --proof-state proof-state.json --csv              # the transactions of a proof run
+```
+
+What a sponsor paid, and for whom. Per sender, it counts the calls the sponsor paid for, the app calls that reverted (still charged to the sponsor) and the requests the sponsor declined (the sender paid). Per block, it compares what the sponsor owed with its vault debit, like `lk attribute`. Every number comes from receipts and balances, not from the events; an event only adds what the approval reserved (`gasLimit × maxFeePerGas`), so you can see how much more a budget is charged than the fee paid. The output is a table, `--json` or `--csv`. Exit code 1 means a block did not reconcile.
+
+Run on the recorded Atlantic proof, it gives the same numbers as `SUBMISSION_PROOF.md`: 11 sponsored-type transactions, every vault debit matching.
+
+The event search is capped at 200,000 blocks and the scan at 2,000, so a report never floods a rate-limited RPC. The events come from `willPay`; that the node keeps them in the sponsored transaction's receipt has been checked on a local chain only, so use `--scan` or `--proof-state` where in doubt.
+
 ### Console
 
 ```sh
@@ -134,7 +148,7 @@ A read-only web console for the same data:
 ![The console inspecting ChallengeSponsor on Atlantic: vault balance and max gas price, runway, and the remaining quota of accounts A, B and C](docs/console.png)
 
 - **Live workflow:** an animated walk of one sponsored call through the five gates (sign, admit, `willPay`, app call, settlement), for a valid call, C spoofing A, a gas limit over the cap, and a reverting app call. It shows where each one stops and who pays.
-- **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway, the GuardedSponsor policy and pool use, and each account's role and quota for the current period.
+- **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway (the number of sponsored calls is counted from GuardedSponsor's `Sponsored` events; for any other sponsor it is shown as not counted, rather than as 0), the GuardedSponsor policy and pool use, and each account's role and quota for the current period.
 - **Boundary proof:** every case of `npm run prove` with its verdict, transaction, block, gas, quota change and preflight checks. It loads `proof-state.json` from the checkout, or a file you drop on it.
 
 The page has no dependencies and loads nothing from other sites. Its server listens on 127.0.0.1 only and serves `web/` and the two proof files (only if they are JSON). It relays a fixed list of read methods to `LK_RPC`, so no key is ever involved. It also defends against websites you visit while it runs:
@@ -160,6 +174,7 @@ An AI agent that pays for its own transactions has the same problem a person doe
 | `lk_who_paid` | Fee attribution for transaction hashes, reconciled per block. | no |
 | `lk_why` | Why a mined sponsored transaction ended as it did: sponsored, app revert, or declined, and by which sponsor rule. | no |
 | `lk_monitor` | Pool balance, burn rate and runway of sponsors. | no |
+| `lk_report` | What a sponsor paid, per sender and per block, from its events or given hashes (no block scan). | no |
 | `lk_explain` | Decodes a `willPay` rejection. | no |
 
 To add it to an MCP client, copy `examples/mcp.config.example.json` into the client's configuration and set the path.
@@ -223,7 +238,7 @@ npm run deploy -- --app 0xYourApp --call "function store(uint256 x)" \
 
 The script makes six steps, and each one is a separate transaction:
 
-1. deploy;
+1. deploy (on resume, `setLimits` instead, only if the limits changed);
 2. `setRule`;
 3. `setAllowlisted` for each sender;
 4. optionally, `setVoucherSigner`;
@@ -237,6 +252,8 @@ The call signature, gas cap and app address are checked before anything is sent.
 - **Order matters:** a new vault's `max_gasprice` (P) is 0, and the node admits a sponsored transaction only when `max_fee_per_gas <= P`. So P is set before anything can be sponsored, and preflight checks it (`vault-gasprice`).
 - **Gas cap:** `willPay` runs inside the transaction, and its gas comes out of the transaction's gas limit, which the rule's `--max-gas` caps. Set the cap to at least the app call plus `willPay`, or every sponsored call runs out of gas and is still charged. The default of 200000 covers a simple storage write. Preflight's `gas` check measures the exact amount.
 - **WOTS vouchers need a higher cap:** their `willPay` frame alone is about 264k (see the gas table below), and a voucher-paid `store` call measured 299,892 in total on a local chain. If senders will use WOTS vouchers, deploy with `--max-gas 320000` or more; under the default, preflight refuses every WOTS-paid call.
+- **Fee cap:** the default `--max-fee` is 1 gwei, Atlantic's base fee. A transaction's default `max_fee_per_gas` is twice the base fee, which this cap refuses. So the proof config that `--proof-config` writes sends at the cap (`"maxFee"`, `"tip": "0"`), and the proof refuses to start if `maxFee` is below the current base fee. Set the same values when you write a config by hand.
+- **Changing limits on resume:** a raised fee cap is set before the vault price; a lowered one after it, so the node never admits a fee the guard would decline.
 - **Chain check:** the script refuses to run unless the RPC's chain id is `LK_CHAIN_ID` (default 688689).
 
 `npm test` also runs the whole flow on a local anvil chain, from deploy and configure through `lk doctor`, `lk monitor` and `lk preflight` to a dry-run boundary proof. This covers everything except the 0x53 broadcast itself, which anvil cannot execute.
@@ -321,7 +338,7 @@ The script runs these cases:
   - an app-level revert, which is still charged;
   - a self-paid direct call to `willPay`: an ordinary transaction, so A pays its own gas and no quota is used;
   - interleaved A and B calls.
-- **Concurrency (bonus), with `"microPool": true`:** two racing requests, where at most one may be approved. The proof reconstructs their in-block execution order from the receipts.
+- **Concurrency (bonus), with `"microPool": true`:** two racing requests, where at most one may be approved. The proof reconstructs their in-block execution order from the receipts. A micro-pool config runs only the race (any other case would use up the pool first), and the race is sent only if each request would be approved on its own. An approved request counts as approved whether its app call then succeeds or reverts; zero approvals is reported as inconclusive.
 
 Safety rules, because quotas are fixed:
 
@@ -333,6 +350,7 @@ Safety rules, because quotas are fixed:
 - **Saved before sending:** every transaction is signed and saved before it is broadcast. After a crash, a re-run settles it by its hash, re-sending the same bytes and never building a new transaction.
 - **A stuck account is paused:** an account with an unmined transaction is skipped until that transaction settles.
 - **Groups stay whole:** a race or an interleave is never split by `--only`.
+- **Known limit:** a "rejected" case is checked to be refused by `willPay`, not by the exact rule it targets. The dry run names the rule (`willPayError`), so read it before `--execute`: with a gas cap under 200000, for example, the isolation cases would all be refused for gas.
 
 Each case is sent **once**. Its result is recorded in `proof-state.json`, so a re-run never spends quota twice. The output is `SUBMISSION_PROOF.md`. It contains:
 
@@ -376,6 +394,22 @@ npm run prove                                    # dry run first
 
 The proof's quota column then reads `budgets(address)` from the sponsor: calls and wei spent in the current period.
 
+### A micro-pool for the race
+
+When no official micro-pool sponsor is published, deploy one. `--micro-pool` sizes the shared pool for exactly one request at `--max-gas` and `--max-fee`, for 30 days, and writes a config that runs only the race, at that gas:
+
+```sh
+npm run deploy -- --app example --accounts 0xA...,0xB...,0xC... --micro-pool --max-gas 300000 \
+  --proof-config proof-race.config.json --out race.deployment.json --fund 1000000000000000000
+npm run prove -- --config proof-race.config.json --state proof-race-state.json --out SUBMISSION_PROOF_RACE.md
+npm run prove -- --config proof-race.config.json --state proof-race-state.json --out SUBMISSION_PROOF_RACE.md --execute
+```
+
+- **The pool counts wei, not calls.** It holds one reservation of `gasLimit × maxFeePerGas` at the caps, so two requests that each reserve half of it would both fit. The race is therefore sent at the gas cap and the fee cap, and `--micro-pool` refuses a vault price that differs from the fee cap. Forge tests cover both: one of two same-block requests at the cap is approved, and two half-size requests both are.
+- **It needs an unused pool.** `setLimits` keeps budgets and pool use, so resuming an existing guard with `--micro-pool` is refused once the pool or A or B has been used in the period. Deploy a new guard for the race.
+- **The gas cap must fit `willPay` and the call.** Each racer must pass preflight on its own; at too low a cap both fail the `gas` check and nothing is sent.
+- If an official micro-pool sponsor is published, put its address in `sponsor` with `"microPool": true` and run the same commands.
+
 ### RPC rate limits
 
 A full proof run makes a few hundred RPC requests. `lk`, `deploy` and `prove` therefore throttle themselves to `LK_RPC_LIMIT`, which defaults to 450 requests per 300 seconds. Set it to `off` or another value, for example `LK_RPC_LIMIT=1000/60` for a dedicated endpoint.
@@ -385,7 +419,7 @@ Rate-limit replies are retried, whether they arrive as HTTP 429 or as a JSON-RPC
 ## Layout
 
 ```
-src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  rpc.ts  cli.ts  ui-server.ts
+src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  report.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  rpc.ts  cli.ts  ui-server.ts
             mcp.ts (agent tools)  index.ts (library entry)
 src/pq/     wots.ts (WOTS+ signer and Merkle tree)  keystore.ts (one-time key state)
 examples/   send-sponsored.ts  watch-sponsor.ts  mcp.config.example.json

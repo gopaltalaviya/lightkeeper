@@ -9,6 +9,7 @@ export * from './attribute.ts';
 export * from './decision.ts';
 export * from './why.ts';
 export * from './monitor.ts';
+export * from './report.ts';
 export * from './voucher.ts';
 export * from './rpc.ts';
 export * from './abi.ts';

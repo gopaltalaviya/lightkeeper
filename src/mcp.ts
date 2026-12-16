@@ -127,6 +127,19 @@ export const TOOLS: Tool[] = [
     params: { sponsors: { kind: 'addresses', required: true, description: `Sponsor contract addresses (1 to ${MAX_LIST}).` } },
   },
   {
+    name: 'lk_report',
+    description:
+      'Spend report for one sponsor: per sender, how many calls it sponsored, how many app calls reverted (still charged to the sponsor) and how many it declined (the sender paid), with the wei paid by each side; per block, what the sponsor owed against its vault debit. Transactions come from the sponsor\'s Sponsored events in a block range (GuardedSponsor, at most 200,000 blocks) and/or from given hashes. Read-only. Returns JSON with senders[], blocks[] (verdict match, shortfall, vault-write-in-block or mismatch) and totals.',
+    command: 'report',
+    json: true,
+    params: {
+      sponsor: { kind: 'address', required: true, positional: true, description: 'Sponsor contract address.' },
+      fromBlock: { kind: 'uint', flag: 'from-block', description: 'First block of the range (with toBlock).' },
+      toBlock: { kind: 'uint', flag: 'to-block', description: 'Last block of the range (with fromBlock).' },
+      hashes: { kind: 'hashes', description: `Transaction hashes to include (1 to ${MAX_LIST}).` },
+    },
+  },
+  {
     name: 'lk_explain',
     description: 'Decode the revert data of a rejected willPay call into the error name, its arguments and what to change. Offline.',
     command: 'explain',

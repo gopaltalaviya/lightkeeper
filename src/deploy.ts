@@ -49,6 +49,8 @@ export interface DeployPlan {
   voucherSigner?: Address;
   /** Accounts that must end with no role (the zero-quota account C): checked on-chain, also on resume. */
   noRole?: Address[];
+  /** Micro-pool mode (limits from microPoolLimits): on resume, the pool and the allowlisted senders must be unused. */
+  microPool?: boolean;
 }
 
 export interface DeployResult {
@@ -69,6 +71,25 @@ export function defaultLimits(maxGas: bigint, maxFee = 1_000_000_000n): GuardLim
     maxWeiPerPeriod: perSender,
     cooldownBlocks: 0,
     poolWeiPerPeriod: 5n * perSender,
+  };
+}
+
+/**
+ * Micro-pool mode, for the concurrency case (bonus boundary C): the shared pool holds exactly one reservation
+ * at the gas cap and fee cap, for 30 days. Of two requests sent at the cap, at most one can be approved. The
+ * pool counts wei, not calls: two requests that each reserve half the cap would both fit, so the race is sent
+ * at the cap (proof config raceGas).
+ */
+export function microPoolLimits(maxGas: bigint, maxFee = 1_000_000_000n): GuardLimits {
+  const one = maxGas * maxFee;
+  return {
+    maxFeePerGas: maxFee,
+    maxPriorityFeePerGas: 0n,
+    periodSeconds: 30 * 86_400,
+    maxCallsPerPeriod: 1,
+    maxWeiPerPeriod: one,
+    cooldownBlocks: 0,
+    poolWeiPerPeriod: one,
   };
 }
 
@@ -179,6 +200,36 @@ export async function deployGuard(
     progress();
   };
 
+  // A micro-pool race needs a pool nobody has drawn on in the period: setLimits keeps budgets, pool use
+  // and period starts, so a used pool or a racer that already called could not produce a winner.
+  if (plan.guard && plan.microPool) {
+    const now = (await pub.getBlock()).timestamp;
+    const period = BigInt(plan.limits.periodSeconds);
+    const [used, start] = (await Promise.all([read('poolWeiUsed'), read('poolPeriodStart')])) as [bigint, bigint];
+    const busy: string[] = [];
+    if (used > 0n && now < start + period) busy.push(`the pool has ${used} wei reserved`);
+    for (const a of plan.allow) {
+      const b = (await read('budgets', [a])) as readonly [bigint, number, bigint, bigint];
+      if (b[1] > 0 && now < b[0] + period) busy.push(`${a} already made ${b[1]} call(s)`);
+    }
+    if (busy.length) throw new Error(`a micro-pool needs an unused pool for the whole period, but ${busy.join('; ')}: deploy a new guard for the race`);
+  }
+
+  // A new guard gets its limits in the constructor. On resume they may differ from the plan (e.g. --micro-pool).
+  // Raising the fee cap goes first (the vault price must not exceed it); lowering it goes after the vault price,
+  // so the node never admits a fee the guard would decline.
+  let lowerLimitsLast = false;
+  if (plan.guard) {
+    const lim = (await read('limits')) as readonly [bigint, bigint, number, number, bigint, number, bigint];
+    const want = plan.limits;
+    const same =
+      lim[0] === want.maxFeePerGas && lim[1] === want.maxPriorityFeePerGas && lim[2] === want.periodSeconds && lim[3] === want.maxCallsPerPeriod &&
+      lim[4] === want.maxWeiPerPeriod && lim[5] === want.cooldownBlocks && lim[6] === want.poolWeiPerPeriod;
+    if (same) skip('setLimits');
+    else if (want.maxFeePerGas < lim[0]) lowerLimitsLast = true;
+    else await write('setLimits', 'setLimits', [want]);
+  }
+
   const rule = (await read('rules', [app, selector])) as readonly [boolean, bigint, bigint];
   if (rule[0] && rule[1] === plan.maxGas && rule[2] === 0n) skip('setRule');
   else await write('setRule', 'setRule', [app, selector, true, plan.maxGas, 0n]);
@@ -203,6 +254,7 @@ export async function deployGuard(
     const after = await pub.readContract({ address: plan.registry, abi: registryAbi, functionName: 'maxGasPriceOf', args: [guard] });
     if (after !== plan.vaultMaxGasPrice) throw new Error(`registry reports max_gasprice ${after} after setting ${plan.vaultMaxGasPrice}`);
   }
+  if (lowerLimitsLast) await write('setLimits', 'setLimits', [plan.limits]);
 
   if (plan.fund > 0n) {
     const locked = await pub.readContract({ address: plan.registry, abi: registryAbi, functionName: 'lockedBalanceOf', args: [guard] });
@@ -217,7 +269,7 @@ export async function deployGuard(
  * equivalent test roles). A and B are allowlisted, C has no role (zero quota); quotas are read from
  * GuardedSponsor.budgets.
  */
-export function proofConfigFor(r: DeployResult, plan: DeployPlan, accounts: { A: Address; B: Address; C: Address }) {
+export function proofConfigFor(r: DeployResult, plan: DeployPlan, accounts: { A: Address; B: Address; C: Address }, opts: { microPool?: boolean } = {}) {
   const over = plan.maxGas * 4n > 5_000_000n ? plan.maxGas * 4n : 5_000_000n;
   return {
     sponsor: r.guard,
@@ -227,6 +279,10 @@ export function proofConfigFor(r: DeployResult, plan: DeployPlan, accounts: { A:
     overCapGas: over.toString(),
     accounts,
     sponsorReads: ['function budgets(address) view returns (uint64 periodStart, uint32 calls, uint128 spent, uint64 lastBlock)'],
-    microPool: false,
+    microPool: !!opts.microPool,
+    ...(opts.microPool ? { raceGas: plan.maxGas.toString() } : {}),
+    // The default fee (2 x base fee) would exceed a cap at the base fee (Atlantic: 1 gwei), so send at the cap.
+    maxFee: plan.limits.maxFeePerGas.toString(),
+    tip: '0',
   };
 }

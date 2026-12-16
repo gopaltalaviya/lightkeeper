@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -330,6 +330,55 @@ describe('lk CLI', () => {
   });
 });
 
+
+describe('lk report', () => {
+  let dir: string;
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'lk-report-'))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  let w: World;
+  const none = () => deps((w = { sent: [], calls: [] }));
+
+  it('refuses bad arguments before reading the chain', async () => {
+    for (const [args, msg] of [
+      [['report'], /report needs the sponsor address/],
+      [['report', SPONSOR], /give --from-block and --to-block, --proof-state, or tx hashes/],
+      [['report', SPONSOR, '--from-block', '10'], /--from-block and --to-block go together/],
+      [['report', SPONSOR, '--from-block', 'ten', '--to-block', '11'], /--from-block must be a whole number/],
+      [['report', SPONSOR, '--scan'], /--scan needs --from-block and --to-block/],
+      [['report', SPONSOR, '--csv', '--json', '--from-block', '1', '--to-block', '2'], /--csv and --json/],
+      [['report', SPONSOR, '0x1234'], /not a tx hash: 0x1234/],
+    ] as const) {
+      const d = none();
+      expect(await main([...args], d), args.join(' ')).toBe(1);
+      expect(d.err.join('\n'), args.join(' ')).toMatch(msg);
+      expect(w.calls, args.join(' ')).toEqual([]);
+    }
+  });
+
+  it('refuses a proof-state file recorded for another sponsor', async () => {
+    const f = join(dir, 'state.json');
+    writeFileSync(f, JSON.stringify({ chainId: '688689', sponsor: APP, results: [] }));
+    const d = none();
+    expect(await main(['report', SPONSOR, '--proof-state', f], d)).toBe(1);
+    expect(d.err.join('\n')).toMatch(/records sponsor .* not /);
+  });
+
+  it('scans a range with no sponsored txs and prints an empty CSV (exit 0)', async () => {
+    const d = none();
+    d.request = async (m) => {
+      if (m === 'eth_getBlockByNumber') return { number: '0xa', transactions: [] };
+      throw new Error(`unexpected ${m}`);
+    };
+    expect(await main(['report', SPONSOR, '--from-block', '10', '--to-block', '11', '--scan', '--csv'], d)).toBe(0);
+    expect(d.out.join('\n').trim()).toBe('sender,sponsored,app_reverts,declined,sponsor_paid_wei,sender_paid_wei,reserved_wei');
+  });
+
+  it('is listed in the usage text', async () => {
+    const d = none();
+    await main(['help'], d);
+    expect(d.out.join('\n')).toMatch(/report <sponsor>/);
+  });
+});
 
 describe('parseAmount', () => {
   it('reads wei, gwei and the native token PROS (phrs and eth are 18-decimal aliases)', () => {

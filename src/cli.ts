@@ -19,6 +19,7 @@ import { httpRequest, parseRateLimit, rpcClient, type RawRequest } from './rpc.t
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from './tx.ts';
 import { decisionText } from './decision.ts';
 import { renderWhy, whyTx } from './why.ts';
+import { findSponsoredTxs, renderReport, spendReport } from './report.ts';
 import { buildEcdsaPayerData, voucherDigest, type GuardDomain, type Voucher } from './voucher.ts';
 
 export const ATLANTIC = {
@@ -47,6 +48,9 @@ Commands
   attribute <txhash...>          who paid each fee: receipts, payer settlement per block, sender balances
   why <txhash...>                explain a mined sponsored tx: sponsored, app revert, or declined and by which sponsor rule
   monitor <sponsor...>           vault balance, pending withdrawal, burn rate and runway (exit 0/1/2)
+  report <sponsor>               what the sponsor paid, per sender and per block, reconciled with its vault (exit 1 on a mismatch):
+                                 --from-block <n> --to-block <n> (Sponsored events; add --scan for any sponsor, up to 2,000 blocks),
+                                 --proof-state <file>, or <txhash...>; output as a table, --json or --csv
   voucher                        issue a GuardedSponsor voucher (--scheme ecdsa | wots) as payer_data
   keygen --out <file>            create a post-quantum (WOTS+) voucher key and print its Merkle root
   explain <revertdata>           decode a sponsor rejection
@@ -92,6 +96,11 @@ const OPTIONS = {
   height: { type: 'string' },
   out: { type: 'string' },
   timeout: { type: 'string' },
+  'from-block': { type: 'string' },
+  'to-block': { type: 'string' },
+  scan: { type: 'boolean' },
+  csv: { type: 'boolean' },
+  'proof-state': { type: 'string' },
 } as const;
 
 type Opts = { [K in keyof typeof OPTIONS]?: (typeof OPTIONS)[K]['type'] extends 'boolean' ? boolean : string };
@@ -355,6 +364,40 @@ async function cmdAttribute(c: Ctx, hashes: string[]): Promise<number> {
   return bad ? 1 : 0;
 }
 
+async function cmdReport(c: Ctx, args: string[]): Promise<number> {
+  const [who, ...hashes] = args;
+  if (!who) throw new UsageError('report needs the sponsor address');
+  const sponsor = address(who, 'sponsor');
+  const o = c.o;
+  if (o.csv && o.json) throw new UsageError('choose one of --csv and --json');
+  if ((o['from-block'] === undefined) !== (o['to-block'] === undefined)) throw new UsageError('--from-block and --to-block go together');
+  if (o.scan && o['from-block'] === undefined) throw new UsageError('--scan needs --from-block and --to-block');
+  const bad = hashes.find((h) => !/^0x[0-9a-fA-F]{64}$/.test(h));
+  if (bad) throw new UsageError(`not a tx hash: ${bad}`);
+  if (o['from-block'] === undefined && !o['proof-state'] && !hashes.length) throw new UsageError('give --from-block and --to-block, --proof-state, or tx hashes');
+  const list: Hex[] = hashes as Hex[];
+  if (o['proof-state']) {
+    let st: { sponsor?: string; results?: { hash?: string; executed?: boolean }[] };
+    try {
+      st = JSON.parse(readFileSync(o['proof-state'], 'utf8'));
+    } catch (e) {
+      throw new UsageError(`cannot read ${o['proof-state']}: ${(e as Error).message}`);
+    }
+    if (!st.sponsor || st.sponsor.toLowerCase() !== sponsor.toLowerCase()) throw new UsageError(`${o['proof-state']} records sponsor ${st.sponsor}, not ${sponsor}`);
+    for (const r of st.results ?? []) if (r.executed && r.hash && /^0x[0-9a-fA-F]{64}$/.test(r.hash)) list.push(r.hash as Hex);
+  }
+  const rpc = rpcClient(c.req);
+  let reserved: Map<string, bigint> | undefined;
+  if (o['from-block'] !== undefined) {
+    const found = await findSponsoredTxs(rpc, sponsor, { from: parseInt64(o['from-block'], '--from-block'), to: parseInt64(o['to-block']!, '--to-block'), source: o.scan ? 'scan' : 'events' });
+    list.push(...found.hashes);
+    reserved = found.reserved;
+  }
+  const r = await spendReport(rpc, c.registry, sponsor, list, reserved);
+  c.deps.print(renderReport(r, o.csv ? 'csv' : o.json ? 'json' : 'table'));
+  return r.totals.mismatches ? 1 : 0;
+}
+
 async function cmdMonitor(c: Ctx, sponsors: string[]): Promise<number> {
   if (!sponsors.length) throw new UsageError('monitor needs at least one sponsor address');
   const rank: Record<Health, number> = { ok: 0, warn: 1, critical: 2 };
@@ -505,6 +548,8 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
         return await cmdWhy(c, positionals);
       case 'monitor':
         return await cmdMonitor(c, positionals);
+      case 'report':
+        return await cmdReport(c, positionals);
       case 'keygen':
         return cmdKeygen(c);
       case 'voucher':

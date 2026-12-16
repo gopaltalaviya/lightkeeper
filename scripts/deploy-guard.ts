@@ -2,21 +2,23 @@
  * npm run deploy -- --app <addr|example> --call "function store(uint256 x)" [--allow a,b] [--max-gas 200000]
  *                   [--max-fee 1000000000] [--vault-max-gas-price <wei>] [--fund <wei>] [--guard <addr>]
  *                   [--voucher-signer <addr>] [--out deployment.json]
- *                   [--accounts A,B,C --proof-config proof.config.json]
+ *                   [--accounts A,B,C --proof-config proof.config.json] [--micro-pool]
  *
  * --app example deploys the StoreApp example (store(uint256), reverts on 0) and uses its store call.
  * --accounts A,B,C allowlists A and B (C gets no role) and, with --proof-config, writes the boundary-proof
  * config for this sponsor (refusing to overwrite an existing file).
+ * --micro-pool sizes the shared pool for exactly one request at --max-gas and --max-fee, for 30 days (the
+ * concurrency case); the proof config then runs the race at that gas.
  *
  * Deploys and configures a GuardedSponsor with LK_DEPLOYER_KEY (environment only). Re-run with
- * --guard <addr> to resume: steps already on-chain are skipped. Writes the addresses and tx hashes to --out
+ * --guard <addr> to resume: steps already on-chain are skipped, and limits that differ are updated. Writes the addresses and tx hashes to --out
  * after every step ("complete": false until the last one), so a failed run always leaves its resume point.
  */
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isAddress, type Address, type Hex } from 'viem';
-import { defaultLimits, deployGuard, proofConfigFor, type DeployPlan } from '../src/deploy.ts';
+import { defaultLimits, deployGuard, microPoolLimits, proofConfigFor, type DeployPlan } from '../src/deploy.ts';
 import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
@@ -33,6 +35,7 @@ const { values: o } = parseArgs({
     out: { type: 'string', default: 'deployment.json' },
     accounts: { type: 'string' },
     'proof-config': { type: 'string' },
+    'micro-pool': { type: 'boolean', default: false },
   },
   strict: true,
 });
@@ -61,6 +64,11 @@ if (!existsSync(dirname(resolve(o.out!)))) fail(`the folder for --out ${o.out} d
 
 const maxGas = whole(o['max-gas']!, '--max-gas');
 const maxFee = whole(o['max-fee']!, '--max-fee');
+// The pool is one reservation at --max-fee; a lower vault price makes the config's fee unusable, and sending
+// below the cap would make each reservation smaller, so two racers could both fit.
+if (o['micro-pool'] && o['vault-max-gas-price'] && whole(o['vault-max-gas-price'], '--vault-max-gas-price') !== maxFee) {
+  fail('--micro-pool needs --vault-max-gas-price equal to --max-fee (the pool is sized for one request at that fee)');
+}
 const env = process.env;
 const plan: DeployPlan = {
   registry: addr(env.LK_REGISTRY ?? '0x6971878d08a820dcd2ac83a879752788ade4f6c5', 'LK_REGISTRY'),
@@ -69,8 +77,9 @@ const plan: DeployPlan = {
   call,
   maxGas,
   allow: roles ? [roles[0], roles[1]] : o.allow ? o.allow.split(',').map((a) => addr(a.trim(), '--allow')) : [],
-  limits: defaultLimits(maxGas, maxFee),
+  limits: o['micro-pool'] ? microPoolLimits(maxGas, maxFee) : defaultLimits(maxGas, maxFee),
   vaultMaxGasPrice: o['vault-max-gas-price'] ? whole(o['vault-max-gas-price'], '--vault-max-gas-price') : maxFee,
+  microPool: o['micro-pool'],
   fund: whole(o.fund!, '--fund'),
   voucherSigner: o['voucher-signer'] ? addr(o['voucher-signer'], '--voucher-signer') : undefined,
   noRole: roles ? [roles[2]] : undefined,
@@ -87,8 +96,9 @@ try {
   save({ ...r, complete: true });
   console.log(`guard ${r.guard} (owner ${r.owner}), app ${r.app}; details in ${o.out}`);
   if (o['proof-config'] && roles) {
-    writeFileSync(o['proof-config'], JSON.stringify(proofConfigFor(r, plan, { A: roles[0], B: roles[1], C: roles[2] }), null, 2) + '\n', { flag: 'wx' });
-    console.log(`proof config for this sponsor written to ${o['proof-config']} (A, B allowlisted; C has no role)`);
+    const cfg = proofConfigFor(r, plan, { A: roles[0], B: roles[1], C: roles[2] }, { microPool: o['micro-pool'] });
+    writeFileSync(o['proof-config'], JSON.stringify(cfg, null, 2) + '\n', { flag: 'wx' });
+    console.log(`proof config for this sponsor written to ${o['proof-config']} (A, B allowlisted; C has no role${o['micro-pool'] ? '; micro-pool race: run with --only race-a' : ''})`);
   }
 } catch (e) {
   // not process.exit: after network I/O, exiting while sockets close aborts Node on Windows

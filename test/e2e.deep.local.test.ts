@@ -27,7 +27,7 @@ import {
   type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { defaultLimits, deployGuard, loadArtifact, type GuardLimits } from '../src/deploy.ts';
+import { defaultLimits, deployGuard, loadArtifact, microPoolLimits, type GuardLimits } from '../src/deploy.ts';
 import { httpRequest } from '../src/rpc.ts';
 
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
@@ -163,7 +163,7 @@ describe.skipIf(!enabled)('deep local tests (anvil)', { timeout: 60_000 }, () =>
       const before = await pub.getTransactionCount({ address: ADDR.D });
       const r = run('scripts/deploy-guard.ts', [...args(), '--guard', guard], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
       expect(r.code, r.out).toBe(0);
-      expect(r.out.match(/already set/g)?.length).toBe(5);
+      expect(r.out.match(/already set/g)?.length).toBe(6); // setLimits, setRule, 2 x setAllowlisted, max gas price, fund
       const rule = (await pub.readContract({ address: guard, abi: guardAbi, functionName: 'rules', args: [app, '0xb20eb4c4'] })) as readonly [boolean, bigint, bigint];
       expect(rule[1]).toBe(200_000n); // the script's default cap
       expect(await pub.getTransactionCount({ address: ADDR.D })).toBe(before);
@@ -241,6 +241,83 @@ describe.skipIf(!enabled)('deep local tests (anvil)', { timeout: 60_000 }, () =>
       const r = run('scripts/deploy-guard.ts', ['--app', 'example', '--guard', ADDR.D, '--call', 'function store(uint256 x)'], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
       expect(r.code).toBe(1);
       expect(r.out).toMatch(/--app example/);
+    });
+  });
+
+  describe('micro-pool (bonus boundary C): deploy --micro-pool and the race config, as real processes', () => {
+    const limitsOf = async (g: Address) => {
+      const l = (await pub.readContract({ address: g, abi: guardAbi, functionName: 'limits' })) as readonly [bigint, bigint, number, number, bigint, number, bigint];
+      return { maxFeePerGas: l[0], maxPriorityFeePerGas: l[1], periodSeconds: l[2], maxCallsPerPeriod: l[3], maxWeiPerPeriod: l[4], cooldownBlocks: l[5], poolWeiPerPeriod: l[6] };
+    };
+    // the race must fit willPay and the app call at the cap; preflight refuses a racer that does not
+    const RACE_GAS = 300_000n;
+    let g: Address;
+    let exampleApp: Address;
+    const out = () => join(dir, 'micro.deployment.json');
+
+    it('deploys a guard whose pool fits one request at the cap, and writes a race proof config', async () => {
+      const cfgPath = join(dir, 'race.config.json');
+      const r = run(
+        'scripts/deploy-guard.ts',
+        ['--app', 'example', '--accounts', `${ADDR.A},${ADDR.B},${ADDR.C}`, '--micro-pool', '--proof-config', cfgPath, '--max-gas', String(RACE_GAS), '--max-fee', String(FEE), '--fund', '1000000000000000000', '--out', out()],
+        { ...deployEnv(), LK_DEPLOYER_KEY: K.D },
+      );
+      expect(r.code, r.out).toBe(0);
+      const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      expect(cfg).toMatchObject({ microPool: true, raceGas: String(RACE_GAS), maxFee: String(FEE), tip: '0' });
+      g = cfg.sponsor;
+      exampleApp = cfg.app;
+      expect(await limitsOf(g)).toEqual({ ...microPoolLimits(RACE_GAS, FEE), maxCallsPerPeriod: 1, periodSeconds: 30 * 86_400, cooldownBlocks: 0 });
+
+      const md = join(dir, 'RACE.md');
+      const p = run('scripts/prove.ts', ['--config', cfgPath, '--state', join(dir, 'race.state.json'), '--out', md, '--only', 'race-a'], deployEnv());
+      expect(p.code, p.out).toBe(0);
+      const text = readFileSync(md, 'utf8');
+      for (const id of ['race-a', 'race-b']) expect(text, id).toContain(`(\`${id}\`)`);
+      expect(text.split('\n').filter((l) => l.includes('blocked (not sent)')).join('\n')).toBe('');
+    });
+
+    it('on resume (--guard), changed limits are applied with setLimits; a second run finds them already set', async () => {
+      const resume = (extra: string[]) =>
+        run('scripts/deploy-guard.ts', ['--guard', g, '--app', exampleApp, '--call', 'function store(uint256 x)', '--allow', `${ADDR.A},${ADDR.B}`, '--max-gas', String(RACE_GAS), '--max-fee', String(FEE), '--out', out(), ...extra], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
+      const normal = resume([]);
+      expect(normal.code, normal.out).toBe(0);
+      expect(normal.out).toMatch(/setLimits: 0x[0-9a-f]{64}/);
+      expect(await limitsOf(g)).toEqual(defaultLimits(RACE_GAS, FEE));
+      const back = resume(['--micro-pool']);
+      expect(back.code, back.out).toBe(0);
+      expect(await limitsOf(g)).toEqual(microPoolLimits(RACE_GAS, FEE));
+      const again = resume(['--micro-pool']);
+      expect(again.code, again.out).toBe(0);
+      expect(again.out).toMatch(/setLimits: already set/);
+    });
+
+    it('refuses --micro-pool when the vault price differs from the fee cap, before sending anything', async () => {
+      const before = await pub.getTransactionCount({ address: ADDR.D });
+      const r = run('scripts/deploy-guard.ts', ['--app', 'example', '--micro-pool', '--max-fee', String(FEE), '--vault-max-gas-price', String(FEE / 2n), '--out', join(dir, 'm2.json')], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/--micro-pool needs --vault-max-gas-price equal to --max-fee/);
+      expect(await pub.getTransactionCount({ address: ADDR.D })).toBe(before);
+    });
+
+    it('lowering the fee cap on resume sets the vault price first (the guard would decline what the node still admits)', () => {
+      const r = run('scripts/deploy-guard.ts', ['--guard', g, '--app', exampleApp, '--call', 'function store(uint256 x)', '--allow', `${ADDR.A},${ADDR.B}`, '--micro-pool', '--max-gas', String(RACE_GAS), '--max-fee', String(FEE / 2n), '--out', out()], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
+      expect(r.code, r.out).toBe(0);
+      const at = (s: string) => r.out.search(new RegExp(`${s}: 0x`));
+      expect(at('setRegistryMaxGasPrice')).toBeGreaterThan(-1);
+      expect(at('setLimits')).toBeGreaterThan(at('setRegistryMaxGasPrice'));
+    });
+
+    it('refuses --micro-pool on resume once a racer has spent in the current period (no winner would be possible)', async () => {
+      const store = encodeFunctionData({ abi: parseAbi(['function store(uint256 x)']), functionName: 'store', args: [1n] });
+      const c = { chainId: BigInt(CHAIN_ID), sender: ADDR.A, nonce: 0n, gasLimit: RACE_GAS / 2n, maxFeePerGas: FEE / 2n, maxPriorityFeePerGas: 0n, calls: [{ to: exampleApp, value: 0n, data: store }], payerData: '0x' as Hex };
+      const hash = await wallet(K.A).writeContract({ address: g, abi: guardAbi, functionName: 'willPay', args: [c], gas: 400_000n });
+      expect((await pub.waitForTransactionReceipt({ hash })).status).toBe('success');
+      const before = await pub.getTransactionCount({ address: ADDR.D });
+      const r = run('scripts/deploy-guard.ts', ['--guard', g, '--app', exampleApp, '--call', 'function store(uint256 x)', '--allow', `${ADDR.A},${ADDR.B}`, '--micro-pool', '--max-gas', String(RACE_GAS), '--max-fee', String(FEE / 2n), '--out', out()], { ...deployEnv(), LK_DEPLOYER_KEY: K.D });
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/micro-pool needs an unused pool/);
+      expect(await pub.getTransactionCount({ address: ADDR.D })).toBe(before);
     });
   });
 
