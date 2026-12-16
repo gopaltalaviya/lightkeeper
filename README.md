@@ -10,7 +10,8 @@ It has four parts:
 |---|---|
 | **Agent tools** (`src/mcp.ts`) | The same checks as tools for AI agents, over the Model Context Protocol: `lk_preflight`, `lk_send_gasless`, `lk_who_paid`, `lk_why`, `lk_monitor`, `lk_report`, `lk_explain`. Read-only unless you switch sending on. |
 | **SDK** (`src/`) | Encodes and signs `0x53` transactions. Runs preflight checks, including the gas that `willPay` takes out of the transaction's gasLimit. Attributes fees by settlement. Monitors a sponsor's pool. Builds vouchers. Keeps the state of one-time keys. |
-| **GuardedSponsor** (`contracts/`) | A `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
+| **QuotaSponsor** (`contracts/`) | The Atlantic sponsor: per-sender quotas, a target and selector allowlist, gas and fee caps. It declines with `false`, never reads the block clock and writes only the sender's own slot, so its transactions stay parallel. |
+| **GuardedSponsor** (`contracts/`) | A richer `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
 | **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `report`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
 
 ## Verify it in five minutes
@@ -207,7 +208,40 @@ if (r.ok) await broadcast(req, await signSponsoredTx(tx, account));
 
 `npm run deploy`, `npm run prove` and `npm run ui` read the contracts and the console page from the checkout, so run those from a clone.
 
+## QuotaSponsor (the Atlantic sponsor)
+
+`contracts/src/QuotaSponsor.sol` is the sponsor policy built to the Atlantic rules for `willPay`, and it is the one deployed for Track 1:
+
+| Rule | How QuotaSponsor meets it | Checked by |
+|---|---|---|
+| Implements `ISponsor` (`0x1e0cf379`) | `willPay(PaymentContext)`, and ERC-165 `supportsInterface` | `test_supportsISponsorAndErc165` |
+| Declines by returning `false` | every check returns a reason; `willPay` returns `false` for any reason but `Ok` | `test_declinesByReturningFalse`, and two fuzz tests that `willPay` never reverts |
+| Deterministic | no `block.timestamp`, `block.number`, `blockhash` and no external calls in `willPay` | `test_noBlockClockOpcodes` scans the runtime code for the three opcodes |
+| Writes only per-sender slots | an approval writes one slot, the sender's own quota; a decline writes nothing | `test_approvalWritesOnlyTheSendersSlot`, `test_declineWritesNothing` (recorded storage accesses) |
+| SponsorRegistry wrappers | `setRegistryMaxGasPrice`, `fund` (lock), `requestWithdraw`, `claimWithdraw`, `sweep`, `receive()` | `test_fundWithdrawClaimAndReceive`, `test_vaultPriceNeverAboveTheFeeCap` |
+| 2 gwei cap | `maxFeePerGas` is the fee cap (default 2 gwei); the vault price may never exceed it | `test_vaultPriceNeverAboveTheFeeCap` |
+
+What it pays for: one call with no value to an allowed (target, selector), at a gas limit under that rule's cap and a fee under the fee cap, from a sender with quota left. Each approval spends one call and the worst-case fee (`gasLimit × maxFeePerGas`) from the sender's quota, and that spend persists when the app call reverts.
+
+- **Quotas do not refill by time:** that would need the block clock. The owner grants them with a compare-and-set on the quota and its grant version, so a retried or replayed grant fails instead of restoring spent quota.
+- **`explain(ctx)`** returns the reason `willPay` would give (for example `NoCallsLeft` or `GasCapExceeded`), so a preview shows why, not just `false`.
+- **Pausing** declines everything, and a declined sender pays its own gas. To stop cleanly, also set the vault price to 0 so the node refuses transactions before inclusion.
+- **Ownership** moves in two steps (`proposeOwner`, `acceptOwner`).
+- **No shared pool:** a sponsor-wide limit would be a shared slot, which serialises every transaction the sponsor pays for. GuardedSponsor below has one, for the micro-pool race.
+
+Deploy and configure it in one resumable command (the deployer key becomes the owner; each sender's wei quota is its calls at the caps):
+
+```sh
+export LK_DEPLOYER_KEY=0x...   # in your shell only; never in a file
+npm run deploy:quota -- --app 0xYourApp --call "function run(uint256 input)" \
+  --quota 0xA...:8,0xB...:4 --max-gas 300000 --fee-cap 2000000000
+```
+
+It deploys the sponsor, sets the rule, grants each quota once, and sets the vault price to the fee cap. Lock funds with `--fund`, `fund()` or `SponsorRegistry.lockFor(sponsor)`, at or above the water level for the cap.
+
 ## GuardedSponsor
+
+GuardedSponsor is the full-featured policy: periods, cooldowns, a shared pool, signed vouchers, sessions and post-quantum (WOTS+) admin. Its periods and cooldowns read the block clock, and its pool is a shared slot, so it does not meet the Atlantic `willPay` rules above. Use QuotaSponsor on Atlantic; GuardedSponsor shows what a richer policy needs, and runs on chains without those rules.
 
 Deploy it with Foundry, then fund it through `fund()`, which locks the deposit in the SponsorRegistry:
 
@@ -419,12 +453,12 @@ Rate-limit replies are retried, whether they arrive as HTTP 429 or as a JSON-RPC
 ## Layout
 
 ```
-src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  report.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  rpc.ts  cli.ts  ui-server.ts
+src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  report.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  quota-deploy.ts  rpc.ts  cli.ts  ui-server.ts
             mcp.ts (agent tools)  index.ts (library entry)
 src/pq/     wots.ts (WOTS+ signer and Merkle tree)  keystore.ts (one-time key state)
 examples/   send-sponsored.ts  watch-sponsor.ts  mcp.config.example.json
-contracts/  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
-scripts/    prove.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
+contracts/  src/QuotaSponsor.sol (Atlantic sponsor)  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
+scripts/    prove.ts  deploy-quota.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
 web/        index.html (the console: one self-contained page)
 docs/       console.png  proof.png (README screenshots)
 test/       unit and property tests; *.anvil / e2e.*.local: full flows on a local anvil chain

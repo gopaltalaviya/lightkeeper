@@ -35,7 +35,8 @@
     "mcp": "tsx src/mcp.ts",
     "prove": "tsx scripts/prove.ts",
     "deploy": "tsx scripts/deploy-guard.ts",
-    "ui": "tsx scripts/ui.ts"
+    "ui": "tsx scripts/ui.ts",
+    "deploy:quota": "tsx scripts/deploy-quota.ts"
   },
   "dependencies": {
     "viem": "2.58.4"
