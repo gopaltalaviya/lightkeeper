@@ -1,0 +1,27 @@
+{
+  "sponsor": "0x33d217d628f3439239a9302ab1f8d3b9bb36982d",
+  "owner": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+  "steps": [
+    {
+      "step": "deploy QuotaSponsor",
+      "tx": "0xbd1cbe1dccd76abd0a91325e6a853b7201ce0f4338fc6b8bf91caa52f4a3e60a"
+    },
+    {
+      "step": "setRule 0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983 0xa444f5e9",
+      "tx": "0x1e3f2eb65eca9f2560c05526869dcd5962b0adcb6e215e79194ed3e6748bb38c"
+    },
+    {
+      "step": "setQuota 0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "tx": "0x55926cf1b0c762f98aeb2b2ad39c03bd9f277829829d9a10d7c586473182a2bd"
+    },
+    {
+      "step": "setQuota 0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+      "tx": "0x7fa28f9bd0a2543e112a57fee7efee91bf067314b57cdabbfc1824c527386dd0"
+    },
+    {
+      "step": "setRegistryMaxGasPrice",
+      "tx": "0x719c28097694e71a466e61266eaa9f0fd959e0a688537b721f0448a0f6f78e45"
+    }
+  ],
+  "complete": true
+}

@@ -1,0 +1,16 @@
+{
+  "sponsor": "0x33d217d628f3439239a9302ab1f8d3b9bb36982d",
+  "app": "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983",
+  "call": "function run(uint256 input)",
+  "wrongCall": "function ping()",
+  "overCapGas": "300001",
+  "accounts": {
+    "A": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+    "B": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+    "C": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B"
+  },
+  "sponsorReads": ["function quotas(address) view returns (uint32 callsLeft, uint128 weiLeft, uint64 version)"],
+  "maxFee": "2000000000",
+  "tip": "0",
+  "microPool": false
+}

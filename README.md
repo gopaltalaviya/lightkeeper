@@ -229,6 +229,8 @@ What it pays for: one call with no value to an allowed (target, selector), at a 
 - **Ownership** moves in two steps (`proposeOwner`, `acceptOwner`).
 - **No shared pool:** a sponsor-wide limit would be a shared slot, which serialises every transaction the sponsor pays for. GuardedSponsor below has one, for the micro-pool race.
 
+**On Atlantic:** [`0x33d217d628f3439239a9302ab1f8d3b9bb36982d`](https://atlantic.pharosscan.xyz/address/0x33d217d628f3439239a9302ab1f8d3b9bb36982d), deployed from this source (runtime code hash `0x995e6c35217ca3c564b339701fb312a18fa895f3a1d5edebd6738a2920dd35d8`, equal to the build here once the `registry` immutable is masked). It allows the reference app's `run(uint256)` up to 300,000 gas at a 2 gwei fee cap, with quotas of 8 calls for A and 4 for B; C has none. The vault price is 2 gwei. The steps and their transactions are in [`quota.deployment.json`](quota.deployment.json), and the proof config for it is [`proof.track1.config.json`](proof.track1.config.json). Until its vault is funded above the water level, preflight reports the vault check as failing, and the proof does not send.
+
 Deploy and configure it in one resumable command (the deployer key becomes the owner; each sender's wei quota is its calls at the caps):
 
 ```sh
