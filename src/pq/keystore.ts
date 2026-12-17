@@ -66,7 +66,7 @@ export class WotsKeystore {
   /** Opens the state for `seed`/`height`. Refuses a missing state file or one for a different tree. */
   static open(path: string, seed: Hex, height: number): WotsKeystore {
     if (!existsSync(path)) {
-      throw new Error(`keystore state ${path} is missing; restore it from backup. Starting over would reuse one-time keys`);
+      throw new Error(`keystore state ${path} is missing; restore it from backup. Starting over would reuse one-time keys, and so would a backup older than the last use`);
     }
     const ks = new WotsKeystore(path, new WotsTree(seed, height));
     ks.read();

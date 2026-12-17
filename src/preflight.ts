@@ -8,6 +8,7 @@ import {
   type Abi,
   type Address,
   type Hex,
+  parseAbi,
 } from 'viem';
 import { registryAbi, sponsorAbi } from './abi.ts';
 import { decisionText, previewDecision, type SponsorDecision } from './decision.ts';
@@ -151,6 +152,9 @@ export function decodeRevert(e: unknown, abis: Abi[]): { name: string; args: rea
   }
   return undefined;
 }
+
+/** Errors of the challenge's ReferenceApp (`run(0)`), so that a predicted app revert is named. */
+export const appErrorsAbi = parseAbi(['error ZeroInput()']);
 
 export function revertText(e: unknown, abis: Abi[]): string {
   const err = e as { shortMessage?: string; message?: string };
@@ -315,7 +319,7 @@ export async function preflight(
     add('body', 'pass', `${what} simulates without revert`);
   } catch (e) {
     if (!nodeAnswered(e)) throw e;
-    add('body', 'fail', `${what} would revert (${revertText(e, abis)}); if included, the sponsor is still charged`);
+    add('body', 'fail', `${what} would revert (${revertText(e, [...abis, appErrorsAbi])}); if included, the sponsor is still charged`);
   }
 
   // 6. gas: eth_estimateGas already covers 21000, `data` and creation costs; the 0x53 envelope adds

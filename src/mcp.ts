@@ -90,7 +90,7 @@ export const TOOLS: Tool[] = [
     sends: true,
     outcomes: {
       0: 'success',
-      1: 'not sent (preflight failed)',
+      1: 'not sent (preflight failed, or above the cost limit)',
       3: 'reverted (the sponsor was still charged)',
       4: 'not mined in time, or its receipt could not be read (do not resend; check the hash with lk_who_paid)',
       5: 'rejected by the node (not admitted: no receipt, no fee)',
@@ -286,6 +286,12 @@ function redactor(rpc: string | undefined): (s: string) => string {
 const addressList = (v: string | undefined) => (v ? v.split(',').map((a) => a.trim().toLowerCase()).filter(Boolean) : undefined);
 
 /**
+ * The most one send may cost in gas (gasLimit x maxFeePerGas), whoever ends up paying it. The default,
+ * 0.01 PROS, covers a 300,000 gas call at 33 gwei.
+ */
+const maxSendFee = (env: McpDeps['env']): bigint => parseAmount(env.LK_MCP_MAX_FEE || '0.01pros', 'LK_MCP_MAX_FEE');
+
+/**
  * The operator's limits on sending, checked before anything is signed. Returns why the send is refused,
  * or undefined when it may go ahead. A limit that cannot be read refuses the send.
  */
@@ -300,8 +306,9 @@ async function sendRefusal(args: Record<string, unknown>, deps: McpDeps, state: 
     if (env.LK_MCP_MAX_SENDS !== undefined && !/^\d{1,6}$/.test(env.LK_MCP_MAX_SENDS)) throw new Error('LK_MCP_MAX_SENDS');
     maxSends = Number(env.LK_MCP_MAX_SENDS ?? '10');
     maxValue = env.LK_MCP_MAX_VALUE ? parseAmount(env.LK_MCP_MAX_VALUE, 'LK_MCP_MAX_VALUE') : 0n;
+    maxSendFee(env);
   } catch {
-    return 'sending is refused: the operator limits LK_MCP_MAX_SENDS or LK_MCP_MAX_VALUE are not readable.';
+    return 'sending is refused: the operator limits LK_MCP_MAX_SENDS, LK_MCP_MAX_VALUE or LK_MCP_MAX_FEE are not readable.';
   }
   if (state.sends >= maxSends) return `sending is refused: this server run has reached its limit of ${maxSends} sends (LK_MCP_MAX_SENDS).`;
   const value = args.value === undefined || args.value === null ? 0n : parseAmount(String(args.value), 'value');
@@ -318,7 +325,7 @@ async function sendRefusal(args: Record<string, unknown>, deps: McpDeps, state: 
     } catch {
       receipt = null;
     }
-    if (!receipt) return `sending is refused: the earlier send ${state.pending} is unresolved (no receipt yet). Check it with lk_who_paid; a new send is allowed once it has a receipt.`;
+    if (!receipt) return `sending is refused: the earlier send ${state.pending} is unresolved (no receipt yet). Check it with lk_who_paid; a new send is allowed once it has a receipt. If the explorer shows that it never reached the chain, the operator can restart this server.`;
     state.pending = undefined;
   }
   return undefined;
@@ -340,6 +347,7 @@ async function callTool(tool: Tool, args: unknown, deps: McpDeps): Promise<ToolR
   if (tool.sends) {
     const refused = await sendRefusal((args ?? {}) as Record<string, unknown>, deps, state, (m, p) => lazyRequest()(m, p));
     if (refused) return result(clean(refused), true);
+    argv.splice(1, 0, `--max-cost=${maxSendFee(deps.env)}`); // checked after the gas is sized, before signing
   }
   const out: string[] = [];
   const err: string[] = [];

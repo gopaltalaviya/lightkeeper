@@ -338,6 +338,20 @@ describe('MCP server: tools', () => {
       expect(w.sent.length).toBe(1);
     });
 
+    it('"nonce too low": a receipt shows that the transaction itself was mined; without one it is a rejection and does not block sending', async () => {
+      const w = world({ sendError: { code: -32000, message: 'nonce too low' }, receipt: mined });
+      expect(text(await call(deps(w, env), 'lk_send_gasless', TX))).toMatch(/result: success/);
+      w.receipt = undefined;
+      const d = deps(w, env);
+      expect(text(await call(d, 'lk_send_gasless', TX))).toMatch(/result: rejected by the node/);
+      w.sendError = undefined;
+      w.receipt = mined;
+      expect(text(await call(d, 'lk_send_gasless', TX))).toMatch(/result: success/);
+      // the receipt cannot be read: not known, so it is never called rejected
+      const u = world({ sendError: { code: -32000, message: 'nonce too low' }, receiptThrows: true });
+      expect(text(await call(deps(u, env), 'lk_send_gasless', TX))).toMatch(/do not resend/i);
+    });
+
     it('a rejection by the node is final: it is reported and does not block the next send', async () => {
       const w = world({ sendError: { code: -32000, message: 'sponsor rejected: willPay reverted' } });
       const d = deps(w, env);
@@ -369,6 +383,22 @@ describe('MCP server: tools', () => {
       expect((await call(deps(w, { ...env, LK_MCP_MAX_VALUE: 'lots' }), 'lk_send_gasless', TX)).result!.isError).toBe(true);
       expect((await call(deps(w, { ...env, LK_MCP_MAX_SENDS: 'many' }), 'lk_send_gasless', TX)).result!.isError).toBe(true);
       expect(w.sent.length).toBe(before);
+    });
+
+    it('the most a send can cost in gas is capped, by default and by LK_MCP_MAX_FEE', async () => {
+      const w = world({ receipt: mined });
+      const greedy = { ...TX, gas: '1000000', maxFee: '20gwei' }; // up to 0.02 PROS
+      const refused = await call(deps(w, env), 'lk_send_gasless', greedy);
+      expect(text(refused)).toMatch(/20000000000000000 wei.*above the limit of 10000000000000000 wei/);
+      expect(text(refused)).toMatch(/not sent/);
+      expect(text(await call(deps(w, { ...env, LK_MCP_MAX_FEE: '1' }), 'lk_send_gasless', TX))).toMatch(/above the limit of 1 wei/); // also for gas the tool sized itself
+      const unreadable = await call(deps(w, { ...env, LK_MCP_MAX_FEE: 'lots' }), 'lk_send_gasless', TX);
+      expect(unreadable.result!.isError).toBe(true);
+      expect(text(unreadable)).toMatch(/LK_MCP_MAX_FEE/);
+      expect(w.sent).toEqual([]);
+      expect(text(await call(deps(w, { ...env, LK_MCP_MAX_FEE: '0.02pros' }), 'lk_send_gasless', greedy))).toMatch(/result: success/);
+      expect(TOOLS.flatMap((t) => Object.entries(t.params).flatMap(([k, p]) => [k, p.flag]))).not.toContain('max-cost'); // the agent cannot set it
+      expect((await call(deps(w, env), 'lk_send_gasless', { ...TX, 'max-cost': '1pros' })).result!.isError).toBe(true);
     });
 
     it('LK_MCP_PAYERS and LK_MCP_TARGETS restrict who pays and what is called', async () => {
@@ -497,5 +527,5 @@ describe('MCP server: stdio transport', () => {
     expect(lines[3].result!.isError).toBe(true);
     expect(text(lines[3])).toMatch(/sending is disabled/);
     expect(r.stderr).toMatch(/read-only/);
-  });
+  }, 35_000); // above the 30 s the process itself gets
 });

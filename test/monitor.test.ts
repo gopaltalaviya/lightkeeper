@@ -52,6 +52,13 @@ describe('runway assessment', () => {
     expect(r.runwayHours).toBeNull();
   });
 
+  it('is critical when the vault max gas price is 0: the node admits nothing', () => {
+    const r = assess({ ...base, lockedThen: base.locked, maxGasPrice: 0n });
+    expect(r.status).toBe('critical');
+    expect(r.reasons.join(' ')).toMatch(/max gas price is 0/);
+    for (const ok of [2_000_000_000n, null, undefined]) expect(assess({ ...base, lockedThen: base.locked, maxGasPrice: ok }).status).toBe('ok');
+  });
+
   it('says so when deposits could not be read, instead of reporting a runway', () => {
     const r = assess({ ...base, deposits: null });
     expect(r.runwayHours).toBeNull();

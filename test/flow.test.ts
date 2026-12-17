@@ -64,3 +64,14 @@ describe('broadcast: coded errors that do not mean "rejected"', () => {
   });
 });
 
+describe('broadcast: which coded errors are final', () => {
+  const answer = (message: string, code = -32000) =>
+    broadcast(async (m) => {
+      if (m === 'eth_sendRawTransaction') throw Object.assign(new Error(message), { code });
+      return null;
+    }, RAW);
+
+  it('a gas limit above the block limit is a rejection, not a rate limit', async () => {
+    for (const m of ['gas limit exceeded', 'exceeds block gas limit']) expect((await answer(m)).accepted, m).toBe(false);
+  });
+});

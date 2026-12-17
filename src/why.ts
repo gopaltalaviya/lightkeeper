@@ -116,10 +116,15 @@ export async function whyTx(req: RawRequest, hash: Hex): Promise<WhyReport> {
   const report: WhyReport = { hash, block, status, sponsored, sender, payer: tx?.payer ?? (txj.payer as Address | undefined), fee, value, senderDelta, paidBy, verdict };
   if (decision) {
     // a replay on the state before the block: it can differ from what the sponsor saw inside the block
-    const agrees = verdict === 'unclear' ? undefined : (verdict === 'declined') === !decision.approved;
+    const agrees = replayMatches(verdict, paidBy, decision.approved);
     Object.assign(report, { decision, decisionBlock: block - 1n, ...(agrees === undefined ? {} : { replayAgrees: agrees }) });
   }
   return report;
+}
+
+/** Whether the replayed decision fits who paid: an approving sponsor pays, a declining one leaves it to the sender. */
+export function replayMatches(verdict: WhyReport['verdict'], paidBy: WhyReport['paidBy'], approved: boolean): boolean | undefined {
+  return verdict === 'unclear' ? undefined : (paidBy === 'sponsor') === approved;
 }
 
 const VERDICT: Record<WhyReport['verdict'], (r: WhyReport) => string> = {

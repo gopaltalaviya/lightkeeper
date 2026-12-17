@@ -4,7 +4,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { decodeCheckPayment, decodeExplain, encodeCheckPayment, encodeExplain, decisionText } from '../src/decision.ts';
 import { paymentContext } from '../src/preflight.ts';
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from '../src/tx.ts';
-import { renderWhy, whyTx } from '../src/why.ts';
+import { replayMatches, renderWhy, whyTx } from '../src/why.ts';
 import type { RawRequest } from '../src/rpc.ts';
 
 const word = (n: bigint) => n.toString(16).padStart(64, '0');
@@ -181,6 +181,9 @@ describe('lk why: explain a mined sponsored transaction', () => {
     const differ = await world({ status: '0x0', senderLoss: FEE, decision: reply(0n, 128n, 1000n), fullJson: true });
     const r = await whyTx(differ.req, differ.hash);
     expect(r).toMatchObject({ verdict: 'declined', replayAgrees: false });
+    expect(replayMatches('sender-paid', 'sender', true)).toBe(false); // the sponsor would have paid, yet the sender did
+    expect(replayMatches('sponsored', 'sponsor', true)).toBe(true);
+    expect(replayMatches('unclear', 'unclear', true)).toBeUndefined();
     expect(renderWhy(r)).toMatch(/replay disagrees/);
   });
 

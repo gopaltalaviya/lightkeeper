@@ -65,7 +65,7 @@ nav .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
 .icon-btn:hover { color: var(--fg); border-color: var(--line-2); }
 @media (max-width: 1020px) { .net .lbl, .kbd-btn .lbl2 { display: none; } }
 @media (max-width: 760px) { .links { display: none; } }
-@media (max-width: 380px) { nav .wrap { gap: 10px; } .kbd-btn { display: none; } }
+@media (max-width: 380px) { nav .wrap { gap: 8px; } .kbd-btn { display: none; } }
 
 /* hero */
 .hero { position: relative; padding: 96px 0 72px; overflow: hidden; }
@@ -437,7 +437,7 @@ footer { border-top: 1px solid var(--line); padding: 36px 0 48px; color: var(--f
 footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--fg); color: var(--bg); padding: 9px 14px; border-radius: 10px; font-size: 13px; opacity: 0; transition: .25s; pointer-events: none; z-index: 50; }
 .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
-.copy { background: none; border: 0; color: var(--fg-3); cursor: pointer; padding: 0 0 0 6px; font: inherit; }
+.copy { background: none; border: 0; color: var(--fg-3); cursor: pointer; padding: 0; margin-left: 2px; font: inherit; display: inline-grid; place-items: center; min-width: 24px; min-height: 24px; vertical-align: middle; }
 .copy:hover { color: var(--fg); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -467,6 +467,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
   </div>
 </nav>
 
+<main>
 <header class="hero" id="top">
   <canvas id="beam" aria-hidden="true"></canvas>
   <div class="wrap grid">
@@ -533,17 +534,17 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     <div class="product-wrap">
     <div class="show" id="show">
       <div class="show-tabs" role="tablist" aria-label="Product views">
-        <button role="tab" data-p="0" aria-selected="true"><i></i>Preflight</button>
-        <button role="tab" data-p="1" aria-selected="false"><i></i>Monitor</button>
-        <button role="tab" data-p="2" aria-selected="false"><i></i>Guard feed</button>
-        <button role="tab" data-p="3" aria-selected="false"><i></i>Proof</button>
+        <button role="tab" data-p="0" aria-controls="panel0" aria-selected="true" tabindex="0"><i></i>Preflight</button>
+        <button role="tab" data-p="1" aria-controls="panel1" aria-selected="false" tabindex="-1"><i></i>Monitor</button>
+        <button role="tab" data-p="2" aria-controls="panel2" aria-selected="false" tabindex="-1"><i></i>Guard feed</button>
+        <button role="tab" data-p="3" aria-controls="panel3" aria-selected="false" tabindex="-1"><i></i>Proof</button>
       </div>
       <div class="show-stage"><div class="show-tilt" id="tilt">
-        <div class="panel term on" data-p="0" aria-label="lk preflight output from a local run">
+        <div class="panel term on" data-p="0" id="panel0" role="tabpanel" aria-label="lk preflight output from a local run">
           <div class="term-bar"><i></i><i></i><i></i><span>lk preflight · local run</span></div>
           <pre id="term" aria-live="off"></pre>
         </div>
-        <div class="panel term" data-p="1">
+        <div class="panel term" data-p="1" id="panel1" role="tabpanel" aria-label="lk monitor, illustrative" aria-hidden="true">
           <div class="term-bar"><i></i><i></i><i></i><span>lk monitor</span><em class=ex>illustrative</em></div>
           <div class="pbody">
             <div class="mon-top"><div><div class="lbl">Vault locked</div><div class="v"><span id="mVault">1.996420</span><small>PROS</small></div></div><span class="pill ok">● healthy</span></div>
@@ -554,14 +555,14 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
             <div class="qrow"><span class="who C">C</span><div class="meter"><i data-q="0"></i></div><b>no role</b></div>
           </div>
         </div>
-        <div class="panel term" data-p="2">
+        <div class="panel term" data-p="2" id="panel2" role="tabpanel" aria-label="willPay decisions, illustrative" aria-hidden="true">
           <div class="term-bar"><i></i><i></i><i></i><span>willPay decisions</span><em class=ex>illustrative</em></div>
           <div class="pbody">
             <div class="feed-sum"><span>sponsored <b id="fOk">0</b></span><span>blocked <b id="fNo">0</b></span><span>vault spent on blocked <b>0</b></span></div>
             <ul class="feed" id="feed"></ul>
           </div>
         </div>
-        <div class="panel term" data-p="3">
+        <div class="panel term" data-p="3" id="panel3" role="tabpanel" aria-label="npm run prove, local dry run" aria-hidden="true">
           <div class="term-bar"><i></i><i></i><i></i><span>npm run prove · local dry run</span></div>
           <div class="pbody">
             <div class="pf-head"><div class="big2" id="pfN">0/12</div><div class="sub2">cases match the boundary<br>A/B/C roles · 0 blocked</div></div>
@@ -587,10 +588,10 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     <div class="sim" id="sim">
       <div class="sim-top">
         <div class="seg" role="tablist" aria-label="Scenario">
-          <button role="tab" data-s="valid" aria-selected="true">A · valid call</button>
-          <button role="tab" data-s="spoof" aria-selected="false">C · spoofs A</button>
-          <button role="tab" data-s="overcap" aria-selected="false">A · gas over cap</button>
-          <button role="tab" data-s="revert" aria-selected="false">A · app reverts</button>
+          <button role="tab" data-s="valid" aria-controls="simPanel" aria-selected="true" tabindex="0">A · valid call</button>
+          <button role="tab" data-s="spoof" aria-controls="simPanel" aria-selected="false" tabindex="-1">C · spoofs A</button>
+          <button role="tab" data-s="overcap" aria-controls="simPanel" aria-selected="false" tabindex="-1">A · gas over cap</button>
+          <button role="tab" data-s="revert" aria-controls="simPanel" aria-selected="false" tabindex="-1">A · app reverts</button>
         </div>
         <div class="auto" id="auto" title="Scenarios play in turn; pick one to replay it"><i><b id="autoBar"></b></i><span id="autoLbl">autoplay</span></div>
       </div>
@@ -599,7 +600,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
         <div class="packet hide" id="packet">0x53</div>
         <div class="gate" data-g="0"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg><span class="mark"></span></div><b>Sender signs</b><small>fields · nonce</small></div><div class="gate" data-g="1"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01"/></svg><span class="mark"></span></div><b>Node admits</b><small>fees · vault · P</small></div><div class="gate" data-g="2"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span class="mark"></span></div><b>Sponsor decides</b><small>willPay</small></div><div class="gate" data-g="3"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg><span class="mark"></span></div><b>App runs</b><small>body · gas</small></div><div class="gate" data-g="4"><div class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="7" rx="7" ry="3"/><path d="M5 7v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/></svg><span class="mark"></span></div><b>Fee settles</b><small>attribute</small></div>
       </div>
-      <div class="sim-bottom">
+      <div class="sim-bottom" id="simPanel" role="tabpanel" aria-label="What happens in this scenario">
         <div class="sim-log" id="simLog" aria-live="polite"></div>
         <div class="ledger">
           <div class="row"><span>Vault paid</span><b id="lgVault">0 PROS</b></div>
@@ -665,6 +666,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     </div>
   </div>
 </section>
+</main>
 
 <footer>
   <div class="wrap">
@@ -716,12 +718,21 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch { return 
 let cfg = { registry: '0x6971878d08a820dcd2ac83a879752788ade4f6c5', explorer: 'https://atlantic.pharosscan.xyz', chainId: 688689 };
 let rid = 0;
 async function rpc(method, params = []) {
-  const r = await fetch('/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rid, method, params }) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-  if (j.error) throw Object.assign(new Error(j.error.message || 'RPC error'), { code: j.error.code });
-  return j.result;
+  for (let i = 0; ; i++) {
+    const r = await fetch('/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rid, method, params }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && !j.error) return j.result;
+    const err = j.error && typeof j.error === 'object' ? j.error : { message: j.error }; // the node answers with an object, the relay with text
+    // a public RPC limits requests per second: wait and ask again, a little apart from the other reads
+    const limited = r.status === 429 || err.code === -32005 || err.code === -32011;
+    if (limited && i < 4) { await new Promise((go) => setTimeout(go, 500 * 2 ** i + Math.random() * 250)); continue; }
+    throw Object.assign(new Error(limited ? 'The RPC is limiting requests; try again in a moment.' : err.message || 'HTTP ' + r.status), { code: err.code });
+  }
 }
+/* end rpc */
+// a getter that a contract may not have: a revert means "not there"; any other failure is a failed read
+const optional = (p) => p.then((v) => v, (e) => { if (e.code === 3 || /revert/i.test(e.message)) return null; throw e; });
+/* end optional */
 const call = (to, data, block = 'latest') => rpc('eth_call', [{ to, data }, block]);
 const S = { // selectors (keccak of the signature, first 4 bytes)
   locked: '0x59355736', withdrawal: '0x14bf9d2b', maxGasPrice: '0xf96f3820', owner: '0x8da5cb5b', paused: '0x5c975abb', limits: '0x860aefcf',
@@ -907,7 +918,7 @@ async function runSim(name) {
   const alive = () => tok === simToken;
   const wait = (ms) => sleep(REDUCE ? 0 : ms);
   const track = $('track'), pk = $('packet'), gates = [...track.querySelectorAll('.gate')], log = $('simLog');
-  document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.s === name)));
+  document.querySelectorAll('.seg button').forEach((b) => { b.setAttribute('aria-selected', String(b.dataset.s === name)); b.tabIndex = b.dataset.s === name ? 0 : -1; });
   gates.forEach((g) => (g.className = 'gate')); log.innerHTML = ''; $('rail').className = 'rail'; $('railFill').style.width = '0';
   $('lgVault')._tw = $('lgQuota')._tw = null;
   $('lgVault').textContent = '0 PROS'; $('lgVault').className = ''; $('lgQuota').textContent = '0 PROS'; $('lgQuota').className = '';
@@ -1004,8 +1015,8 @@ function showcase() {
   function proofReset() { pi = 0; $('pfList').innerHTML = CASES.map(([id, e, c]) => `<li><span class="ck">✓</span><span>${id}</span><span class="e ${c}">${e}</span></li>`).join(''); $('pfN').textContent = '0/12'; $('pfBar').style.width = '0'; }
   function proofTick() { const li = $('pfList').children[pi]; if (!li) return; li.classList.add('done'); pi++; $('pfN').textContent = pi + '/12'; $('pfBar').style.width = (pi / 12) * 100 + '%'; }
   function show(i, user) {
-    panels.forEach((p, j) => { p.classList.toggle('out', j === cur && j !== i); p.classList.toggle('on', j === i); });
-    tabs.forEach((b, j) => b.setAttribute('aria-selected', String(j === i)));
+    panels.forEach((p, j) => { p.classList.toggle('out', j === cur && j !== i); p.classList.toggle('on', j === i); p.setAttribute('aria-hidden', String(j !== i)); });
+    tabs.forEach((b, j) => { b.setAttribute('aria-selected', String(j === i)); b.tabIndex = j === i ? 0 : -1; });
     cur = i; t0 = performance.now();
     clearInterval(feedT); clearInterval(proofT); clearInterval(monT);
     if (i === 1) { spark(); monT = setInterval(monTick, 1500); }
@@ -1056,8 +1067,9 @@ function palette() {
     list.innerHTML = html;
     list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }
-  const open = () => { bg.classList.add('on'); inp.value = ''; sel = 0; render(); setTimeout(() => inp.focus(), 10); };
-  const close = () => bg.classList.remove('on');
+  let before = null; // focus goes back here when the palette closes
+  const open = () => { before = document.activeElement; bg.classList.add('on'); inp.value = ''; sel = 0; render(); setTimeout(() => inp.focus(), 10); };
+  const close = () => { bg.classList.remove('on'); before?.focus?.({ preventScroll: true }); };
   const run = (i) => { const c = shown[i]; if (!c) return; close(); c[4](); };
   $('cmdkBtn').onclick = open;
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
@@ -1068,6 +1080,7 @@ function palette() {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); bg.classList.contains('on') ? close() : open(); return; }
     if (!bg.classList.contains('on')) { if (e.key === '/' && !/input|textarea/i.test(document.activeElement?.tagName)) { e.preventDefault(); open(); } return; }
     if (e.key === 'Escape') close();
+    else if (e.key === 'Tab') e.preventDefault(); // the search box is the only stop in the dialog
     else if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % shown.length; render(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + shown.length) % shown.length; render(); }
     else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
@@ -1145,11 +1158,12 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ---------- console ---------- */
-function assess({ locked, pending, lockedThen, seconds, txCount, deposits }) {
+function assess({ locked, pending, lockedThen, seconds, txCount, deposits, maxGasPrice }) {
   // same rules as src/monitor.ts assess(): warn under 24 h, critical under 2 h or under 10 txs of runway
   const reasons = []; let status = 'ok';
   const flag = (s, why) => { if (s === 'critical' || status === 'critical') status = 'critical'; else if (s === 'warn') status = 'warn'; reasons.push(why); };
   if (locked === 0n) flag('critical', 'Vault is empty: no sponsored tx can be admitted.');
+  if (maxGasPrice === 0n) flag('critical', 'The vault max gas price is 0: no sponsored tx can be admitted.');
   if (pending !== 0n) flag('critical', `Withdrawal of ${fmtWei(pending)} PROS pending: sponsorship is halted until it is claimed.`);
   // a deposit hides part of the spend: no runway is shown, but one too short even at the visible burn still alerts
   const unsure = lockedThen === null ? 'The earlier vault balance could not be read, so the runway is unknown.'
@@ -1199,9 +1213,9 @@ async function inspect(sponsor, accounts) {
     call(reg, S.locked + pad(sponsor), hex(tip)), safe(call(reg, S.locked + pad(sponsor), hex(from))), call(reg, S.withdrawal + pad(sponsor), hex(tip)),
     safe(call(reg, S.maxGasPrice + pad(sponsor))), rpc('eth_getBlockByNumber', [hex(tip), false]), rpc('eth_getBlockByNumber', [hex(from), false]),
     safe(rpc('eth_getLogs', [{ address: sponsor, topics: [SPONSORED], fromBlock: hex(from + 1n), toBlock: hex(tip) }])),
-    safe(call(sponsor, S.limits)), safe(call(sponsor, S.owner)), safe(call(sponsor, S.paused)), safe(call(sponsor, S.voucherSigner)), safe(call(sponsor, S.pqRoot)),
-    safe(call(sponsor, S.poolUsed)), safe(call(sponsor, S.poolStart)),
-    safe(call(sponsor, S.quotas + pad(ZERO))), safe(call(sponsor, S.feeCap)),
+    optional(call(sponsor, S.limits)), optional(call(sponsor, S.owner)), optional(call(sponsor, S.paused)), optional(call(sponsor, S.voucherSigner)), optional(call(sponsor, S.pqRoot)),
+    optional(call(sponsor, S.poolUsed)), optional(call(sponsor, S.poolStart)),
+    optional(call(sponsor, S.quotas + pad(ZERO))), optional(call(sponsor, S.feeCap)),
     safe(rpc('eth_getLogs', [{ address: reg, topics: [LOCKED, '0x' + pad(sponsor)], fromBlock: hex(from + 1n), toBlock: hex(tip) }])),
   ]);
   const w0 = (d) => (d && d !== '0x' ? word(d, 0) : 0n);
@@ -1216,16 +1230,16 @@ async function inspect(sponsor, accounts) {
   const count = sponsoredCount(logs, !!guard || !!quota, lockedThen === null || lockedThen <= locked ? null : lockedThen - locked);
   const txCount = count.n ?? undefined;
   const acct = await Promise.all(accounts.map(async ([name, a]) => {
-    const [bal, al, bl, bu, rb, qu] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null,
+    const [bal, al, bl, bu, rb, qu] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? optional(call(sponsor, S.allowlisted + pad(a))) : null, guard ? optional(call(sponsor, S.blocked + pad(a))) : null, guard ? optional(call(sponsor, S.budgets + pad(a))) : null,
       // a plain sponsor (such as the challenge's) may still expose a per-sender budget getter
-      guard || quota ? null : safe(call(sponsor, S.remainingBudget + pad(a))), quota ? safe(call(sponsor, S.quotas + pad(a))) : null]);
+      guard || quota ? null : optional(call(sponsor, S.remainingBudget + pad(a))), quota ? optional(call(sponsor, S.quotas + pad(a))) : null]);
     const b = bu ? { start: word(bu, 0), calls: word(bu, 1), spent: word(bu, 2), last: word(bu, 3) } : null;
     // budgets reset lazily on the next charge: past the period end, the effective usage is zero
     const fresh = b && guard && now >= b.start + guard.period;
     const remaining = rb && rb.length === 66 ? word(rb, 0) : null;
     return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null, remaining, quota: decodeQuota(qu) };
   }));
-  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, count, seconds, now, guard, quota, acct, health: assess({ locked, pending, lockedThen, seconds, txCount, deposits: Array.isArray(dep) ? dep.length : null }) };
+  return { sponsor, tip, from, locked, pending, P: pR && pR !== '0x' ? w0(pR) : null, txCount, count, seconds, now, guard, quota, acct, health: assess({ locked, pending, lockedThen, seconds, txCount, deposits: Array.isArray(dep) ? dep.length : null, maxGasPrice: pR && pR !== '0x' ? w0(pR) : null }) };
 }
 
 const meter = (used, cap) => {
@@ -1235,10 +1249,14 @@ const meter = (used, cap) => {
 };
 const statusPill = { ok: '<span class="pill ok">● healthy</span>', warn: '<span class="pill warn">● warning</span>', critical: '<span class="pill bad">● critical</span>' };
 
+const pausedPill = (p) => (p === null ? '<span class="pill warn">unreadable</span>' : p ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>');
+
+const ownerCell = (a) => (a === null ? 'unreadable' : esc(short(a)) + copyBtn(a));
+
 function renderConsole(r, quiet = false) {
   const g = r.guard, q = r.quota, h = r.health;
   const poolUsed = g && r.now >= g.poolStart + g.period ? 0n : g?.poolUsed ?? 0n;
-  const pBad = r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : (g || q) && r.P !== null && r.P < (g || q).maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
+  const pBad = r.P === null ? '<span class="pill warn">unreadable</span>' : r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : (g || q) && r.P < (g || q).maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
   let html = '<div class="cards">';
   html += `<div class="card c4"><h4>Vault <span>${statusPill[h.status]}</span></h4><div class="big">${fmtWei(r.locked)}<small>PROS locked</small></div>
     <dl class="kv"><dt>Max gas price (P)</dt><dd>${r.P === null ? '–' : gwei(r.P)} ${pBad}</dd><dt>Pending withdrawal</dt><dd>${r.pending ? fmtWei(r.pending) + ' PROS' : 'none'}</dd>
@@ -1248,15 +1266,15 @@ function renderConsole(r, quiet = false) {
     <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PROS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.count.n ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
     ${h.reasons.length || r.count.note ? `<ul class="reasons">${[...h.reasons, ...(r.count.note ? [r.count.note[0].toUpperCase() + r.count.note.slice(1) + '.'] : [])].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
   if (g) {
-    html += `<div class="card c4"><h4>Policy <span>${g.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
+    html += `<div class="card c4"><h4>Policy <span>${pausedPill(g.paused)}</span></h4>
       <div class="big">${fmtWei(poolUsed, 5)}<small>/ ${fmtWei(g.pool, 4)} pool</small></div>${meter(poolUsed, g.pool)}
       <dl class="kv"><dt>Period</dt><dd>${dur(g.period)}</dd><dt>Per sender</dt><dd>${num(g.maxCalls)} calls · ${fmtWei(g.maxWei)} PROS</dd><dt>Fee cap / tip cap</dt><dd>${gwei(g.maxFee)} / ${gwei(g.maxTip)}</dd>
-      <dt>Cooldown</dt><dd>${g.cooldown ? num(g.cooldown) + ' blocks' : 'none'}</dd><dt>Owner</dt><dd>${g.owner === ZERO ? '<span class="pill info">PQ only</span>' : esc(short(g.owner)) + copyBtn(g.owner)}</dd>
+      <dt>Cooldown</dt><dd>${g.cooldown ? num(g.cooldown) + ' blocks' : 'none'}</dd><dt>Owner</dt><dd>${g.owner === ZERO ? '<span class="pill info">PQ only</span>' : ownerCell(g.owner)}</dd>
       <dt>Vouchers</dt><dd>${[g.voucherSigner && g.voucherSigner !== ZERO ? 'ECDSA' : null, g.pq ? 'WOTS+ (PQ)' : null].filter(Boolean).join(' · ') || 'off'}</dd></dl></div>`;
   } else if (q) {
-    html += `<div class="card c4"><h4>Policy <span>${q.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
+    html += `<div class="card c4"><h4>Policy <span>${pausedPill(q.paused)}</span></h4>
       <div class="big" style="font-size:20px">QuotaSponsor</div>
-      <dl class="kv"><dt>Quota</dt><dd>per sender, no shared pool</dd><dt>Charged per call</dt><dd>gas limit × max fee</dd><dt>Fee cap</dt><dd>${gwei(q.maxFee)}</dd><dt>Owner</dt><dd>${esc(short(q.owner))}${copyBtn(q.owner)}</dd></dl></div>`;
+      <dl class="kv"><dt>Quota</dt><dd>per sender, no shared pool</dd><dt>Charged per call</dt><dd>gas limit × max fee</dd><dt>Fee cap</dt><dd>${gwei(q.maxFee)}</dd><dt>Owner</dt><dd>${ownerCell(q.owner)}</dd></dl></div>`;
   } else {
     html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Another sponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This is not a GuardedSponsor or a QuotaSponsor, so its rules can't be read; a <code>remainingBudgetWei</code> getter, if present, fills the accounts table. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
   }

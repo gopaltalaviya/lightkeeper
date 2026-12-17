@@ -32,8 +32,9 @@ export function parseRateLimit(v: string | undefined): RateLimit | undefined {
 }
 
 const MAX_RETRY_AFTER_MS = 60_000;
-const isRateLimitError = (e: { code?: number; message?: string }) =>
-  e.code === -32005 || e.code === 429 || /rate.?limit|request limit|too many requests/i.test(e.message ?? '');
+/** -32011 is the Atlantic RPC's per-second limit. An error with revert data (hex) is the call's own answer, whatever its text says. */
+export const isRateLimitError = (e: { code?: unknown; message?: string; data?: unknown }) =>
+  e.code === -32005 || e.code === -32011 || e.code === 429 || typeof e.data !== 'string' && /rate.?limit|request limit|too many requests|request too fast/i.test(e.message ?? '');
 
 /** Retry-After as seconds or an HTTP date, in ms (capped); undefined when absent or unreadable. */
 function retryAfterMs(res: Response, now: number): number | undefined {

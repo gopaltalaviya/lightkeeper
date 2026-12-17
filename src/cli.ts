@@ -48,6 +48,7 @@ Commands
   preflight                      simulate a sponsored tx: every check the protocol and sponsor will apply
   send                           preflight, then sign (LK_SENDER_KEY) and broadcast; refuses on failure
   attribute <txhash...>          who paid each fee: receipts, payer settlement per block, sender balances
+                                 (exit 0 all match, 1 mismatch, 2 not a plain match)
   why <txhash...>                explain a mined sponsored tx: sponsored, app revert, or declined and by which sponsor rule
   monitor <sponsor...>           vault balance, pending withdrawal, burn rate and runway (exit 0/1/2)
   report <sponsor>               what the sponsor paid, per sender and per block, reconciled with its vault (exit 1 on a mismatch):
@@ -62,6 +63,7 @@ Commands
 Transaction options (preflight, send, voucher)
   --to <addr> --data <hex> --value <amt> --payer <sponsor> --payer-data <hex>
   --gas <n> --max-fee <amt> --tip <amt> --nonce <n> --sender <addr>
+  --max-cost <amt> (send): refuse when gasLimit x maxFeePerGas is above it
   amounts accept wei, or a suffix: 2gwei, 0.5pros
 
 Common options
@@ -81,6 +83,7 @@ const OPTIONS = {
   'payer-data': { type: 'string' },
   gas: { type: 'string' },
   'max-fee': { type: 'string' },
+  'max-cost': { type: 'string' },
   tip: { type: 'string' },
   nonce: { type: 'string' },
   force: { type: 'boolean' },
@@ -299,22 +302,37 @@ async function cmdSend(c: Ctx): Promise<number> {
   if (c.o.sender && c.o.sender.toLowerCase() !== account.address.toLowerCase()) {
     throw new UsageError('--sender does not match LK_SENDER_KEY');
   }
+  const maxCost = c.o['max-cost'] === undefined ? undefined : parseAmount(c.o['max-cost'], '--max-cost'); // read before anything is asked or signed
   const { tx, r } = await sizedPreflight(c, await buildTx(c, account.address), account.address);
   printReport(c, tx, r, { sender: account.address });
   if (!r.ok && !c.o.force) {
     c.deps.print('refusing to send (use --force to send anyway, e.g. to record a rejection)');
     return 1;
   }
+  const cost = tx.gasLimit * tx.maxFeePerGas;
+  if (maxCost !== undefined && cost > maxCost) {
+    c.deps.print(`refusing to send: it could cost up to ${cost} wei in gas, above the limit of ${maxCost} wei`);
+    return 1;
+  }
   const raw = await signSponsoredTx(tx, account);
   c.deps.print(`sending ${sponsoredTxHash(raw)}`); // known before broadcast, so it is never lost
   const sent = await broadcast(c.req, raw);
+  if (sent.accepted === false && /nonce too low/i.test(sent.error ?? '')) {
+    // The nonce may have been used by this very transaction, if an earlier attempt landed and was mined:
+    // then it has a receipt. A few seconds cover a node that lags behind the one that mined it.
+    try {
+      if (await waitReceipt(c.req, sent.hash, c.deps.sleep, 6)) sent.accepted = true;
+    } catch {
+      sent.accepted = 'unknown';
+    }
+  }
   if (!sent.accepted) {
     c.deps.print(`rejected by the node: ${sent.error}`);
     c.deps.print(`(tx ${sent.hash} was not admitted; a rejected sponsored tx gets no receipt)`);
     return 5;
   }
   if (sent.accepted === 'unknown') {
-    c.deps.print(`the send errored (${sent.error}) and the node could not be asked; waiting for ${sent.hash} anyway. Do NOT re-run send: check with lk attribute ${sent.hash}`);
+    c.deps.print(`the send errored (${sent.error}) and may or may not have reached the chain; waiting for ${sent.hash} anyway. Do NOT re-run send: check with lk attribute ${sent.hash}`);
   } else c.deps.print(`sent ${sent.hash}`);
   let rc: Awaited<ReturnType<typeof waitReceipt>>;
   try {
@@ -361,12 +379,17 @@ async function cmdWhy(c: Ctx, hashes: string[]): Promise<number> {
   return reports.some((r) => r.verdict === 'unclear') ? 1 : 0;
 }
 
+/** 0: every block matches and no sponsorship failed to apply; 1: a mismatch; 2: not established or not a plain match. */
+export function attributionExit(r: Pick<Awaited<ReturnType<typeof reconcile>>, 'blocks' | 'senders'>): 0 | 1 | 2 {
+  if (r.blocks.some((b) => b.verdict === 'mismatch')) return 1;
+  return r.blocks.some((b) => b.verdict !== 'match') || r.senders.some((s) => s.verdict === 'sender paid gas (sponsorship not applied)' || s.verdict === 'other activity') ? 2 : 0;
+}
+
 async function cmdAttribute(c: Ctx, hashes: string[]): Promise<number> {
   if (!hashes.length || hashes.some((h) => !/^0x[0-9a-fA-F]{64}$/.test(h))) throw new UsageError('attribute needs tx hashes');
   const r = await reconcile(rpcClient(c.req), c.registry, hashes as Hex[]);
   c.deps.print(c.o.json ? json(r) : renderMarkdown(r));
-  const bad = r.blocks.some((b) => b.verdict === 'mismatch');
-  return bad ? 1 : 0;
+  return attributionExit(r);
 }
 
 async function cmdReport(c: Ctx, args: string[]): Promise<number> {

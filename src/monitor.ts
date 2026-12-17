@@ -36,6 +36,8 @@ export interface AssessInput extends Thresholds {
   txCount?: number;
   /** Deposits seen in the window; null when they could not be read. */
   deposits?: number | null;
+  /** The vault's max gas price; null when it could not be read. */
+  maxGasPrice?: bigint | null;
 }
 
 export interface Assessment {
@@ -62,6 +64,7 @@ export function assess(i: AssessInput): Assessment {
   };
 
   if (i.locked === 0n) flag('critical', 'vault is empty: no sponsored tx can be admitted');
+  if (i.maxGasPrice === 0n) flag('critical', 'the vault max gas price is 0: no sponsored tx can be admitted');
   if (i.pending !== 0n) {
     flag('critical', `exit pending: ${i.pending} wei, claimable from block ${i.readyBlock ?? 'unknown'}; sponsorship is halted until the withdrawal is claimed`);
   }
@@ -157,7 +160,7 @@ export async function checkSponsor(
   const span = BigInt(opts.windowBlocks ?? 600);
   const fromBlock = toBlock > span ? toBlock - span : 0n;
   const pendingCall = encodeFunctionData({ abi: registryAbi, functionName: 'withdrawalOf', args: [sponsor] });
-  const [locked, lockedThen, pendingRaw, tTo, tFrom, logs, deposits] = await Promise.all([
+  const [locked, lockedThen, pendingRaw, tTo, tFrom, logs, deposits, maxGasPrice] = await Promise.all([
     lockedAt(rpc, registry, sponsor, toBlock),
     lockedAt(rpc, registry, sponsor, fromBlock),
     rpc.request({ method: 'eth_call', params: [{ to: registry, data: pendingCall }, hex(toBlock)] }),
@@ -165,6 +168,8 @@ export async function checkSponsor(
     rpc.request({ method: 'eth_getBlockByNumber', params: [hex(fromBlock), false] }),
     countLogs(rpc, sponsor, [SPONSORED_TOPIC], fromBlock + 1n, toBlock),
     countLogs(rpc, registry, [LOCKED_TOPIC, pad(sponsor)], fromBlock + 1n, toBlock),
+    rpc.request({ method: 'eth_call', params: [{ to: registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'maxGasPriceOf', args: [sponsor] }) }, hex(toBlock)] })
+      .then((v) => (typeof v === 'string' && v.length > 2 ? BigInt(v) : null), () => null),
   ]);
   const w = decodeWithdrawal(pendingRaw as string);
   const pending = w.amount;
@@ -179,6 +184,6 @@ export async function checkSponsor(
     pending,
     readyBlock,
     txCount,
-    ...assess({ locked, pending, readyBlock, lockedThen, seconds, txCount, deposits, ...opts }),
+    ...assess({ locked, pending, readyBlock, lockedThen, seconds, txCount, deposits, maxGasPrice, ...opts }),
   };
 }

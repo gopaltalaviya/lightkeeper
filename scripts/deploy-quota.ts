@@ -8,10 +8,10 @@
  * the fee cap. Re-run with --sponsor <addr> to resume: steps already on-chain are skipped, and a quota
  * that was granted once is never granted again.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { isAddress, type Address, type Hex } from 'viem';
-import { deployQuotaSponsor, sentIn, type QuotaPlan } from '../src/quota-deploy.ts';
+import { deployQuotaSponsor, keepHashes, requireSameSponsor, sentIn, type QuotaPlan, type QuotaResult } from '../src/quota-deploy.ts';
 import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
@@ -37,13 +37,15 @@ const addr = (s: string | undefined, what: string) => (s && isAddress(s) ? (s as
 const key = process.env.LK_DEPLOYER_KEY as Hex | undefined;
 if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) fail('LK_DEPLOYER_KEY is not set (or malformed); export it in your shell');
 let sent: Hex | undefined;
+let saved: unknown;
 if (existsSync(o.out!)) {
   try {
-    sent = sentIn(JSON.parse(readFileSync(o.out!, 'utf8')));
+    saved = JSON.parse(readFileSync(o.out!, 'utf8'));
+    sent = sentIn(saved);
   } catch {
     fail(`${o.out} is not readable JSON; check what was deployed before running this again`);
   }
-  if (!o.sponsor) fail(`${o.out} already exists: resume with --sponsor <addr>, or choose another --out${sent ? ` (it was waiting for transaction ${sent}; if that was the deployment, its receipt has the sponsor address)` : ''}`);
+  if (!o.sponsor) fail(`${o.out} already exists: resume with --sponsor <addr>, or, for a separate deployment, choose another --out${sent ? ` (it was waiting for transaction ${sent}; if that was the deployment, its receipt has the sponsor address)` : ''}`);
 }
 const maxGas = whole(o['max-gas']!, '--max-gas');
 const feeCap = whole(o['fee-cap']!, '--fee-cap');
@@ -63,7 +65,17 @@ const plan: QuotaPlan = {
   quotas,
   fund: whole(o.fund!, '--fund'),
 };
-const save = (r: object) => writeFileSync(o.out!, JSON.stringify(r, null, 2) + '\n');
+try {
+  if (plan.sponsor) requireSameSponsor(saved, plan.sponsor);
+} catch (e) {
+  fail((e as Error).message);
+}
+// Atomic, so a crash mid-write never loses the record; a resume keeps the hashes recorded before.
+const save = (r: Partial<QuotaResult> & { complete: boolean }) => {
+  const tmp = `${o.out}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...r, steps: keepHashes(saved, r.steps ?? []) }, null, 2) + '\n');
+  renameSync(tmp, o.out!);
+};
 try {
   const r = await deployQuotaSponsor(
     httpRequest(env.LK_RPC ?? 'https://atlantic.dplabs-internal.com', { timeoutMs: 30_000, limit: parseRateLimit(env.LK_RPC_LIMIT ?? '450/300') }),

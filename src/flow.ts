@@ -5,7 +5,7 @@
 import type { Address, Hex } from 'viem';
 import { guardErrorsAbi } from './guard-abi.ts';
 import { preflight, type PreflightReport } from './preflight.ts';
-import { preflightClient, type RawRequest } from './rpc.ts';
+import { isRateLimitError, preflightClient, type RawRequest } from './rpc.ts';
 import { sponsoredTxHash, type SponsoredTxFields } from './tx.ts';
 
 export interface TxSpec {
@@ -103,8 +103,7 @@ export async function broadcast(req: RawRequest, raw: Hex): Promise<BroadcastRes
     // "already known": an earlier attempt (e.g. before a timeout) reached the node
     if (/already known|known transaction|already imported/i.test(error)) return { hash, accepted: true };
     // a rate limit answered as a JSON-RPC error says nothing about the tx
-    const code = (e as { code?: unknown }).code;
-    if (code === -32005 || code === 429 || /rate.?limit|limit exceeded|too many requests/i.test(error)) return { hash, accepted: 'unknown', error };
+    if (isRateLimitError(e as { code?: unknown; message?: string })) return { hash, accepted: 'unknown', error };
     // Only a JSON-RPC error (the node answered, with a code) is a rejection. A transport failure
     // (timeout, 429, 5xx after retries) says nothing about whether the node has the tx.
     if ((e as { code?: unknown }).code === undefined) return { hash, accepted: 'unknown', error };

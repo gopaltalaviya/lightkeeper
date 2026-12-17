@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeFunctionData, keccak256, parseAbi, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { renderProof, renderSavedProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
+import { proofExit, renderProof, renderSavedProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
 
 const key = (w: string) => keccak256(toHex(`decline test ${w}`));
 const KEYS: Record<Who, Hex> = { A: key('A'), B: key('B'), C: key('C') };
@@ -230,6 +230,42 @@ describe('render-only: the proof re-rendered from a saved state', () => {
     const row = md.split('\n').find((l) => l.includes('`c-unauthorised`'))!;
     expect(row).toContain(`https://e.x/tx/${s.results[0].hash}`);
     expect(row).toMatch(/sponsor's rule \(explain replayed on block 100\): NoCallsLeft/);
+  });
+
+  it('refuses to print one config\'s accounts, app or call over results recorded for another', async () => {
+    const c = chain({ decline: [ADDR.C] });
+    await runProof(cfg(), deps(c.req), { execute: true, statePath, only: ['c-unauthorised'] });
+    const render = (o: Partial<ProofConfig>) => renderSavedProof(cfg(o), statePath, c.req, REGISTRY, 'https://e.x');
+    await expect(render({ accounts: { ...ADDR, B: SPONSOR } })).rejects.toThrow(/recorded for different accounts, app or call/);
+    await expect(render({ app: SPONSOR })).rejects.toThrow(/recorded for different/);
+    await expect(render({ call: 'function other(uint256 input)' })).rejects.toThrow(/recorded for different/);
+    await expect(render({ sponsor: APP })).rejects.toThrow(/different chain or sponsor/);
+    await expect(render({})).resolves.toContain('# Submission proof');
+  });
+
+  it('exit code: 2 for a failed case, 3 for one that is pending or was not sent, 0 only when all is well', () => {
+    const r = (o: object) => ({ chainId: '1', sponsor: SPONSOR, results: [{ id: 'x', executed: true, outcome: 'success', pass: true, ...o }] }) as unknown as Parameters<typeof proofExit>[0];
+    expect(proofExit(r({}), true).code).toBe(0);
+    expect(proofExit(r({ pass: false }), true)).toMatchObject({ code: 2, failed: ['x'] });
+    expect(proofExit(r({ outcome: 'not mined', pass: false }), true)).toMatchObject({ code: 3, pending: ['x'] });
+    expect(proofExit(r({ outcome: undefined }), true).code).toBe(3);
+    const blocked = r({ executed: false, outcome: undefined, blocked: 'no quota' });
+    expect(proofExit(blocked, true).code).toBe(3);
+    expect(proofExit(blocked, false).code).toBe(0); // a dry run reports it, and sends nothing anyway
+    expect(proofExit(r({ pass: false }), false).code).toBe(2);
+    expect(proofExit(r({ executed: false, outcome: undefined }), 'saved')).toMatchObject({ code: 3, blocked: [{ id: 'x' }] }); // a saved dry run proves nothing
+  });
+
+  it('a case skipped because its account has pending transactions is recorded as not sent: exit code 3', async () => {
+    const c = chain({ decline: [ADDR.C] });
+    const req: ProveDeps['req'] = async (m, p) => (m === 'eth_getTransactionCount' && (p as string[])[1] === 'pending' ? '0x1' : c.req(m, p));
+    const s = await runProof(cfg(), deps(req), { execute: true, statePath, only: ['c-unauthorised'] });
+    expect(c.sent).toHaveLength(0);
+    expect(s.results[0]).toMatchObject({ id: 'c-unauthorised', executed: false, blocked: expect.stringMatching(/pending/) });
+    expect(proofExit(s, true).code).toBe(3);
+    const again = await runProof(cfg(), deps(c.req), { execute: true, statePath, only: ['c-unauthorised'] });
+    expect(c.sent).toHaveLength(1);
+    expect(again.results[0].blocked).toBeUndefined();
   });
 
   it('refuses a missing state file instead of running the proof', async () => {

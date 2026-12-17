@@ -122,6 +122,58 @@ describe('console page', () => {
     expect(script).not.toMatch(/thenR \? w0\(thenR\) : locked/);
   });
 
+  it('rpc: waits and retries when the node limits requests, and shows the reason of a failure as text', async () => {
+    const src = script.slice(script.indexOf('let rid = 0;'), script.indexOf('/* end rpc */'));
+    const answer = (status: number, body: object) => new Response(JSON.stringify(body), { status });
+    const limited = () => answer(429, { error: { code: -32011, message: 'cu limit exceeded', data: { traceId: 'ab' } }, id: 1 });
+    const make = (seq: (() => Response)[]) => {
+      const waits: number[] = [];
+      let n = 0;
+      const fetchMock = async () => seq[Math.min(n++, seq.length - 1)]();
+      const rpc = new Function('fetch', 'setTimeout', `${src}; return rpc;`)(fetchMock, (f: () => void, ms: number) => (waits.push(ms), f())) as (m: string) => Promise<unknown>;
+      return { rpc, waits, calls: () => n };
+    };
+    const ok = () => answer(200, { result: '0x1' });
+    const a = make([limited, limited, ok]);
+    expect(await a.rpc('eth_blockNumber')).toBe('0x1');
+    expect(a.waits.length).toBe(2);
+    expect(a.waits[1]).toBeGreaterThan(a.waits[0]);
+    const b = make([limited]);
+    await expect(b.rpc('eth_blockNumber')).rejects.toThrow(/limiting requests/);
+    expect(b.calls()).toBeLessThanOrEqual(6);
+    const c = make([() => answer(502, { error: 'RPC unreachable' })]);
+    await expect(c.rpc('eth_blockNumber')).rejects.toThrow('RPC unreachable');
+    const d = make([() => answer(500, { error: { code: -1, message: 'node down' } })]);
+    await expect(d.rpc('eth_blockNumber')).rejects.toThrow('node down');
+    const e = make([() => answer(200, { error: { code: 3, message: 'execution reverted' } })]);
+    await expect(e.rpc('eth_call')).rejects.toMatchObject({ code: 3 });
+    expect(e.calls()).toBe(1);
+  });
+
+  it('only a revert means a getter is missing: a failed read is an error, not another kind of sponsor', async () => {
+    const fn = script.slice(script.indexOf('const optional = '), script.indexOf('/* end optional */'));
+    const optional = new Function(`${fn}; return optional;`)() as (p: Promise<unknown>) => Promise<unknown>;
+    expect(await optional(Promise.resolve('0x01'))).toBe('0x01');
+    expect(await optional(Promise.reject(Object.assign(new Error('execution reverted'), { code: 3 })))).toBeNull();
+    await expect(optional(Promise.reject(new Error('HTTP 429')))).rejects.toThrow(/429/);
+    expect(script).toContain(`r.P === null ? '<span class="pill warn">unreadable</span>'`);
+    for (const g of ['limits', 'feeCap', 'quotas', 'owner', 'paused', 'voucherSigner', 'pqRoot', 'poolUsed', 'poolStart', 'allowlisted', 'blocked', 'budgets', 'remainingBudget']) expect(script).toMatch(new RegExp(`optional\\(call\\(sponsor, S\\.${g}\\b`));
+  });
+
+  it('is navigable: one main landmark, and every tab names the panel it controls', () => {
+    const markup = html.slice(0, html.indexOf('<script>'));
+    expect(markup.match(/<main\b/g)).toHaveLength(1);
+    const tabs = [...markup.matchAll(/<button\b[^>]*role="tab"[^>]*>/g)].map((m) => m[0]);
+    expect(tabs).toHaveLength(8);
+    for (const t of tabs) {
+      const panel = /aria-controls="([\w-]+)"/.exec(t)?.[1];
+      expect(panel, t).toBeDefined();
+      expect(markup).toMatch(new RegExp(`id="${panel}"[^>]*role="tabpanel"|role="tabpanel"[^>]*id="${panel}"`));
+      expect(t.includes('tabindex="0"')).toBe(t.includes('aria-selected="true"')); // one tab stop per list
+    }
+    expect(css).toMatch(/\.copy \{[^}]*min-width: 24px[^}]*min-height: 24px/); // WCAG 2.2 target size
+  });
+
   it('every id in the markup is used once, so the hero beam script turns the beam and not the backdrop', () => {
     const ids = [...html.slice(0, html.indexOf('<script>')).matchAll(/\bid="([A-Za-z][\w-]*)"/g)].map((m) => m[1]);
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);

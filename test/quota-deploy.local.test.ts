@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPublicClient, createWalletClient, encodeFunctionData, http, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { loadArtifact } from '../src/deploy.ts';
-import { deployQuotaSponsor, sentIn, type QuotaPlan, type QuotaResult } from '../src/quota-deploy.ts';
+import { deployQuotaSponsor, keepHashes, requireSameSponsor, sentIn, type QuotaPlan, type QuotaResult } from '../src/quota-deploy.ts';
 import { httpRequest } from '../src/rpc.ts';
 
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
@@ -33,6 +33,29 @@ let plan: QuotaPlan;
 let sponsor: Address;
 const req = httpRequest(RPC, { timeoutMs: 10_000 });
 const pub = createPublicClient({ transport: http(RPC) });
+
+describe('QuotaSponsor deploy record', () => {
+  it('a resume keeps the transaction hashes of the steps that were done before', () => {
+    const before = { steps: [{ step: 'deploy QuotaSponsor', tx: '0x01' }, { step: `setQuota ${A}`, tx: '0x02' }, { step: 'fund', tx: '0x03' }] };
+    const now: QuotaResult['steps'] = [{ step: 'deploy QuotaSponsor', skipped: true }, { step: `setQuota ${A} (granted; 1 calls, 5 wei left)`, skipped: true }, { step: 'fund', tx: '0x04' }, { step: 'setRule x', skipped: true }];
+    expect(keepHashes(before, now)).toEqual([{ step: 'deploy QuotaSponsor', tx: '0x01', skipped: true }, { step: now[1].step, tx: '0x02', skipped: true }, { step: 'fund', tx: '0x04' }, { step: 'setRule x', skipped: true }, { step: 'fund', tx: '0x03' }]);
+    for (const none of [undefined, null, {}, { steps: 'x' }, { steps: [null] }]) expect(keepHashes(none, now)).toEqual(now);
+  });
+
+  it('keeps the hash of the step that was interrupted, and of steps the resumed run has not reached', () => {
+    const before = { steps: [{ step: 'fund', tx: '0x03' }], sent: { step: 'deploy QuotaSponsor', tx: '0x01' } };
+    expect(keepHashes(before, [{ step: 'deploy QuotaSponsor', skipped: true }])).toEqual([{ step: 'deploy QuotaSponsor', tx: '0x01', skipped: true }, { step: 'fund', tx: '0x03' }]);
+    expect(keepHashes({ sent: before.sent }, [])).toEqual([{ step: 'deploy QuotaSponsor', tx: '0x01' }]);
+    // the interrupted transaction reverted and the step was sent again: only the new one did the work
+    expect(keepHashes({ sent: { step: 'setRule x', tx: '0x05' } }, [{ step: 'setRule x', tx: '0x06' }])).toEqual([{ step: 'setRule x', tx: '0x06' }]);
+  });
+
+  it('a record is only resumed for its own sponsor', () => {
+    expect(() => requireSameSponsor({ sponsor: A }, C)).toThrow(/records sponsor/);
+    for (const saved of [{ sponsor: A.toLowerCase() }, {}, null]) expect(() => requireSameSponsor(saved, A)).not.toThrow();
+  });
+});
+
 const art = () => loadArtifact('.', 'QuotaSponsor.sol', 'QuotaSponsor');
 
 describe.skipIf(!enabled)('QuotaSponsor on a local chain: deploy, configure, decide', () => {
@@ -95,6 +118,24 @@ describe.skipIf(!enabled)('QuotaSponsor on a local chain: deploy, configure, dec
     expect(await ask(A, MAX_GAS)).toEqual([true, 0]); // Reason.Ok
     expect(await ask(C, MAX_GAS)).toEqual([false, 10]); // Reason.NoCallsLeft
     expect(await ask(A, MAX_GAS + 1n)).toEqual([false, 8]); // Reason.GasCapExceeded
+  }, 30_000);
+
+  it('refuses a sender listed twice before sending anything: only its first quota would be granted', async () => {
+    let sent = 0;
+    const counted: typeof req = (m, p) => (m === 'eth_sendRawTransaction' && sent++, req(m, p));
+    const twice = { ...plan, quotas: [{ sender: A, calls: 8, wei: 1n }, { sender: A.toLowerCase() as Address, calls: 4, wei: 1n }] };
+    await expect(deployQuotaSponsor(counted, DEPLOYER, twice, {})).rejects.toThrow(/listed twice/);
+    expect(sent).toBe(0);
+  }, 30_000);
+
+  it('names the transaction when the node took it but its answer was lost', async () => {
+    const lossy: typeof req = async (m, p) => {
+      if (m === 'eth_getTransactionByHash') throw new Error('connection lost');
+      if (m !== 'eth_sendRawTransaction') return req(m, p);
+      await req(m, p);
+      throw new Error('connection lost');
+    };
+    await expect(deployQuotaSponsor(lossy, DEPLOYER, plan, {})).rejects.toThrow(/0x[0-9a-f]{64}.*may have been sent/);
   }, 30_000);
 
   it('refuses a resume against a sponsor owned by another key', async () => {

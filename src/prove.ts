@@ -258,6 +258,32 @@ export function loadState(path: string): ProofState | undefined {
   return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as ProofState) : undefined;
 }
 
+const bindingKey = (b: NonNullable<ProofState['binding']>) =>
+  JSON.stringify({ a: (['A', 'B', 'C'] as Who[]).map((w) => b.accounts[w].toLowerCase()), app: b.app.toLowerCase(), call: b.call });
+
+/** Throws unless the saved results were produced for this config's sponsor, accounts, app and call. */
+function requireSameRun(prev: ProofState, cfg: ProofConfig, chainId: string, path: string) {
+  if (prev.chainId !== chainId || prev.sponsor.toLowerCase() !== cfg.sponsor.toLowerCase()) {
+    throw new Error(`${path} records a different chain or sponsor; move it away to start a new proof`);
+  }
+  const legacyMismatch = !prev.binding && prev.results.some((r) => r.sender.toLowerCase() !== cfg.accounts[r.who].toLowerCase());
+  if ((prev.binding && bindingKey(prev.binding) !== bindingKey(cfg)) || legacyMismatch) {
+    throw new Error(`${path} was recorded for different accounts, app or call; move it away to start a new proof`);
+  }
+}
+
+/**
+ * What a run ends with. Exit code 2: a case failed. 3: a case is pending, or (with --execute) was not sent.
+ * 'saved' judges a saved state as a finished proof: any recorded case that was never sent counts as not sent.
+ */
+export function proofExit(state: ProofState, execute: boolean | 'saved'): { code: 0 | 2 | 3; failed: string[]; pending: string[]; blocked: CaseResult[] } {
+  const open = (r: CaseResult) => r.outcome === undefined || r.outcome === 'not mined';
+  const failed = state.results.filter((r) => r.executed && !open(r) && !r.pass).map((r) => r.id);
+  const pending = state.results.filter((r) => r.executed && open(r)).map((r) => r.id);
+  const blocked = state.results.filter((r) => !r.executed && (r.blocked || execute === 'saved'));
+  return { code: failed.length ? 2 : execute && (pending.length || blocked.length) ? 3 : 0, failed, pending, blocked };
+}
+
 /** Atomic write: a crash mid-save never leaves a truncated state file. */
 function save(path: string, s: ProofState) {
   const tmp = `${path}.tmp`;
@@ -579,15 +605,8 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
   const fees = await configuredFees(cfg, deps.req);
   const prev = loadState(opts.statePath);
   const chainId = BigInt((await deps.req('eth_chainId', [])) as string).toString();
-  if (prev && (prev.chainId !== chainId || prev.sponsor.toLowerCase() !== cfg.sponsor.toLowerCase())) {
-    throw new Error(`${opts.statePath} records a different chain or sponsor; move it away to start a new proof`);
-  }
+  if (prev) requireSameRun(prev, cfg, chainId, opts.statePath);
   const binding = { accounts: cfg.accounts, app: cfg.app, call: cfg.call };
-  const norm = (b: typeof binding) => JSON.stringify({ a: (['A', 'B', 'C'] as Who[]).map((w) => b.accounts[w].toLowerCase()), app: b.app.toLowerCase(), call: b.call });
-  const legacyMismatch = !prev?.binding && prev?.results.some((r) => r.sender.toLowerCase() !== cfg.accounts[r.who].toLowerCase());
-  if ((prev?.binding && norm(prev.binding) !== norm(binding)) || legacyMismatch) {
-    throw new Error(`${opts.statePath} was recorded for different accounts, app or call; move it away to start a new proof`);
-  }
   const state: ProofState = prev ?? { chainId, sponsor: cfg.sponsor, results: [] };
   state.binding = binding;
   const wanted = new Set(all.map((c) => c.id));
@@ -651,6 +670,17 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
   // Accounts with a tx still in flight are not used again in this run.
   const stuck = new Set<Who>(state.results.filter((r) => r.executed && r.outcome === 'not mined').map((r) => r.who));
 
+  /** Records why a batch is not sent in this run, so that it shows in the report and the exit code. */
+  const hold = (batch: CaseDef[], why: string) => {
+    for (const c of batch) {
+      const r = state.results.find((x) => x.id === c.id);
+      if (r) r.blocked = why;
+      else upsert(state, { id: c.id, who: c.who, sender: cfg.accounts[c.who], expect: c.expect, preflightOk: false, preflight: [], gasLimit: '0', executed: false, blocked: why });
+      deps.log(`skip ${c.id}: ${why}`);
+    }
+    save(opts.statePath, state);
+  };
+
   for (const batch of batches) {
     // A group runs whole or not at all: if a member is already recorded as executed (the node refused an
     // earlier member and the later one was held back), sending the rest now would be a lone request, not
@@ -658,19 +688,12 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     // so no legitimate resume leaves a group half executed.
     const group = batch[0].group;
     if (group && state.results.some((r) => r.executed && all.some((c) => c.id === r.id && c.group === group))) {
-      const why = 'not sent: its group partner is already settled; start a new state to run the group again';
-      for (const c of batch) {
-        const r = state.results.find((x) => x.id === c.id);
-        if (r) r.blocked = why;
-        else upsert(state, { id: c.id, who: c.who, sender: cfg.accounts[c.who], expect: c.expect, preflightOk: false, preflight: [], gasLimit: '0', executed: false, blocked: why });
-        deps.log(`skip ${c.id}: ${why}`);
-      }
-      save(opts.statePath, state);
+      hold(batch, 'not sent: its group partner is already settled; start a new state to run the group again');
       continue;
     }
     const halted = batch.find((c) => stuck.has(c.who));
     if (halted) {
-      deps.log(`skip ${batch.map((c) => c.id).join(', ')}: account ${halted.who} has a tx that is not mined yet; re-run later`);
+      hold(batch, `not sent: account ${halted.who} has a tx that is not mined yet; re-run later`);
       continue;
     }
     if (opts.execute) {
@@ -681,7 +704,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
         if (BigInt(latest) !== BigInt(pending)) busy.push(who);
       }
       if (busy.length) {
-        deps.log(`skip ${batch.map((c) => c.id).join(', ')}: account ${busy.join(', ')} has pending txs (latest nonce != pending nonce); re-run once they are mined`);
+        hold(batch, `not sent: account ${busy.join(', ')} has pending txs (latest nonce != pending nonce); re-run once they are mined`);
         continue;
       }
     }
@@ -832,6 +855,7 @@ async function signDirectWillPay(tx: SponsoredTxFields, account: PrivateKeyAccou
 export async function renderSavedProof(cfg: ProofConfig, statePath: string, req: RawRequest, registry: Address, explorer: string): Promise<string> {
   const state = loadState(statePath);
   if (!state) throw new Error(`no proof state at ${statePath}: run the proof first, render-only only re-renders a saved state`);
+  requireSameRun(state, cfg, BigInt((await req('eth_chainId', [])) as string).toString(), statePath);
   const readOnly: RawRequest = async (method, params) => {
     if (/^eth_send|^eth_sign|^personal_/.test(method)) throw new Error(`render-only: refusing ${method}`);
     return req(method, params);

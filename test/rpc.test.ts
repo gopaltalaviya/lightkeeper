@@ -61,6 +61,21 @@ describe('JSON-RPC transport: rate limits', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('retries the Atlantic RPC\'s own per-second limit (-32011, with a trace id as data)', async () => {
+    const limited = { jsonrpc: '2.0', id: 1, error: { code: -32011, message: 'cu limit exceeded; Request too fast per second.', data: { traceId: 'ab' } } };
+    const seq = [reply(200, limited), reply(429, limited), ok()];
+    vi.stubGlobal('fetch', vi.fn(async () => seq.shift()!));
+    expect(await httpRequest('http://rpc', { sleep: async () => {} })('eth_chainId', [])).toBe('0x1');
+  });
+
+  it('a revert whose reason mentions a rate limit is a revert: no retry, data kept', async () => {
+    const fetchMock = vi.fn(async () => reply(200, { jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted: rate limit', data: '0x08c379a0' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const req = httpRequest('http://rpc', { sleep: async () => {} });
+    await expect(req('eth_call', [])).rejects.toMatchObject({ code: 3, data: '0x08c379a0' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('Retry-After: 0 still backs off (no burst of instant retries)', async () => {
     const seq = [new Response('{}', { status: 429, headers: { 'retry-after': '0' } }), new Response('{}', { status: 429, headers: { 'retry-after': '0' } }), ok()];
     vi.stubGlobal('fetch', vi.fn(async () => seq.shift()!));

@@ -124,7 +124,7 @@ export function createUiServer(o: UiOptions): Server {
   // pieces of the RPC URL that could identify a key, removed from anything relayed back
   const secrets = [o.rpcUrl, rpc.username, rpc.password, rpc.pathname.length > 1 ? rpc.pathname : '', rpc.search]
     .flatMap((v) => [v, ...v.split(/[/?&=]/)])
-    .filter((v) => v.length >= 6);
+    .filter((v) => v.length >= 6 && v !== rpc.protocol);
   // loopback RPC = a local test chain (anvil): the page must not call it the live network
   const host = rpc.hostname.replace(/^\[|\]$/g, '');
   const rpcLocal = host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);

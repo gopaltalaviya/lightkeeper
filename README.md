@@ -34,6 +34,7 @@ npm run lk -- monitor 0x78e4F60a08118F57b63f063bAC296cC38a4adA66   # the challen
 npm run lk -- preflight --sender <your address> --to <your address> \
   --payer 0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356               # would the warmup sponsor pay for you, and at what gas?
 npm run prove                                                      # the boundary cases as a dry run (needs proof.config.json)
+npm run ui -- --config proof.track1.config.json --state proof-track1-state.json   # the console, showing the Track 1 sponsor
 ```
 
 The same tests run on every push: see the `ci` badge above. To repeat the on-chain proof with your own accounts, see [Boundary verification](#boundary-verification).
@@ -80,6 +81,8 @@ Exit codes:
 | 3 | the call reverted (the sponsor was still charged) |
 | 4 | not mined within `--timeout` |
 | 5 | rejected by the node |
+| 6 | declined by the sponsor (still included; the sender paid its gas) |
+| 7 | mined with status 0, but who paid is not established |
 
 ### What preflight checks
 
@@ -98,7 +101,7 @@ The water level `W = M·G·P` is not exposed by the registry interface, so prefl
 
 `lk attribute <hash...>` reads every sponsored transaction in each block. It compares each payer's locked balance at blocks N-1 and N with the protocol settlement rule `charged = min(owed, L_prev, L_final)`. Other users of the same sponsor in that block are included, so a shared sponsor does not produce false mismatches. It also checks each sender's balance change, which shows whether the sender paid any gas.
 
-The verdicts are `match`, `shortfall`, `vault-write-in-block` (a deposit or withdrawal happened in the same block) and `mismatch`. The vault balance is never used on its own.
+The verdicts are `match`, `shortfall`, `vault-write-in-block` (a deposit or withdrawal happened in the same block) and `mismatch`. The vault balance is never used on its own. Exit codes: 0 when everything matches, 1 on a mismatch, 2 when a block is not a plain match, a sponsorship was not applied or a sender's balance change could not be explained. A declined request whose sender paid only its gas is the protocol's rule and exits 0.
 
 ### Why did it fail?
 
@@ -211,7 +214,7 @@ What an agent can and cannot do:
 - **Read-only by default.** `lk_send_gasless` is refused unless the operator starts the server with `LK_MCP_ALLOW_SEND=1`.
 - **No force switch.** A transaction whose preflight fails is never sent.
 - **No double send.** Every send reports its hash, also when the receipt cannot be read. Until that transaction has a receipt, further sends are refused, so a retry by the agent can never become a second transaction.
-- **Operator limits on sending.** Value is refused unless `LK_MCP_MAX_VALUE` allows it. `LK_MCP_MAX_SENDS` caps the sends of one server run (default 10). `LK_MCP_PAYERS` and `LK_MCP_TARGETS` are optional comma-separated allowlists for the sponsor and the called contract. A limit that cannot be read refuses the send.
+- **Operator limits on sending.** Value is refused unless `LK_MCP_MAX_VALUE` allows it. `LK_MCP_MAX_FEE` caps what one send can cost in gas, `gasLimit × maxFeePerGas`, whoever pays it (default 0.01 PROS). `LK_MCP_MAX_SENDS` caps the sends of one server run (default 10). `LK_MCP_PAYERS` and `LK_MCP_TARGETS` are optional comma-separated allowlists for the sponsor and the called contract. A limit that cannot be read refuses the send.
 - **The operator chooses the endpoint and the key.** The RPC URL, registry, chain id and key come from the environment only. No tool argument can set them, and the key and the RPC URL never appear in a result.
 - **Arguments cannot become flags.** Every argument is checked against its shape, and unknown arguments are refused.
 - **One tool call at a time.** Tool calls run in order, so two sends cannot race for a nonce. `ping` is answered at once and is never held up by a slow call.
@@ -508,7 +511,7 @@ npm run prove -- --config proof-race.config.json --state proof-race-state.json -
 QuotaSponsor has no shared pool by design, so its race is per sender: A, with exactly one call left, sends two valid sponsored requests back to back. Set `"quotaRace": true` in the proof config (it cannot be combined with `microPool`). The proof then runs only the two cases `race-a1` and `race-a2`.
 
 - **Before sending,** it reads A's `callsLeft` through a `sponsorReads` getter whose first output is `callsLeft` (QuotaSponsor's `quotas(address)`), and refuses unless it is exactly 1. Grant that with `setQuota`, whose compare-and-set needs the current quota and version.
-- **It passes only** when exactly one request is approved and the other is mined as a decline (`NoCallsLeft`). When both land in one block, they are judged together: A's balance must drop by exactly the declined request's fee, and `callsLeft` must drop by exactly one.
+- **It passes only** when exactly one request is approved and the other is mined as a decline. The report names the sponsor's reason (`NoCallsLeft` here), but the rule does not depend on it. When both land in one block, they are judged together: A's balance must drop by exactly the declined request's fee, and `callsLeft` must drop by exactly one.
 - **It never sends half a race.** A's second request is not broadcast unless the node took the first. If one member of the pair is already recorded, the other is never sent later: start a new state.
 - **Tests:** an anvil test sends both `willPay` calls in one block (anvil cannot execute `0x53` itself). Unit tests cover the joint judging, the refusals and resume.
 

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeErrorResult, keccak256, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { main, parseAmount, type CliDeps } from '../src/cli.ts';
+import { attributionExit, main, parseAmount, type CliDeps } from '../src/cli.ts';
+import { appErrorsAbi, revertText } from '../src/preflight.ts';
 import { guardErrorsAbi } from '../src/guard-abi.ts';
 import { decodeSponsoredTx, recoverSender } from '../src/tx.ts';
 import { decodePayerData } from '../src/voucher.ts';
@@ -285,6 +286,19 @@ describe('lk CLI', () => {
     };
     expect(await main(['monitor', SPONSOR], d)).toBe(2);
     expect(d.out.join('\n')).toMatch(/critical/i);
+  });
+
+  it('attribute: only a full match exits 0', () => {
+    const r = (block: string, sender = 'sender paid no gas') => ({ blocks: [{ verdict: 'match' }, { verdict: block }], senders: [{ verdict: sender }] }) as unknown as Parameters<typeof attributionExit>[0];
+    expect(attributionExit(r('match'))).toBe(0);
+    expect(attributionExit(r('mismatch'))).toBe(1);
+    for (const v of ['shortfall', 'vault-write-in-block']) expect(attributionExit(r(v)), v).toBe(2);
+    for (const v of ['sender paid gas (sponsorship not applied)', 'other activity']) expect(attributionExit(r('match', v)), v).toBe(2);
+    expect(attributionExit(r('match', 'sender paid the gas of the declined request only'))).toBe(0); // the protocol's rule for a decline
+  });
+
+  it('preflight names the reference app\'s own revert', async () => {
+    expect(revertText(Object.assign(new Error('execution reverted'), { code: 3, data: '0xaf458c07' }), [appErrorsAbi])).toBe('ZeroInput()');
   });
 
   it('monitor: refuses an alert limit that is not a number instead of turning the alert off', async () => {
