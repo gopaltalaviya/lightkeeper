@@ -5,6 +5,7 @@
  * hides the real spend, so in that case the runway is reported as unknown instead of guessed. For a
  * GuardedSponsor, `Sponsored` events give the transaction count and so a per-transaction runway.
  * A pending withdrawal halts all sponsorship (the spec requires withdraw_pending_amount = 0).
+ * `withdrawalOf` answers (amount, readyBlock) on Atlantic; an older one-word reply still gives the amount.
  */
 import { encodeFunctionData, keccak256, toHex, type Address } from 'viem';
 import { registryAbi } from './abi.ts';
@@ -26,6 +27,8 @@ export interface Thresholds {
 export interface AssessInput extends Thresholds {
   locked: bigint;
   pending: bigint;
+  /** First block the pending exit can be claimed in; null when the registry does not say. */
+  readyBlock?: bigint | null;
   lockedThen: bigint;
   seconds: number;
   txCount?: number;
@@ -55,7 +58,9 @@ export function assess(i: AssessInput): Assessment {
   };
 
   if (i.locked === 0n) flag('critical', 'vault is empty: no sponsored tx can be admitted');
-  if (i.pending !== 0n) flag('critical', `withdrawal of ${i.pending} wei pending: sponsorship is halted until it is claimed`);
+  if (i.pending !== 0n) {
+    flag('critical', `exit pending: ${i.pending} wei, claimable from block ${i.readyBlock ?? 'unknown'}; sponsorship is halted until the withdrawal is claimed`);
+  }
 
   let burned: bigint | null = null;
   let burnPerHour: bigint | null = null;
@@ -91,7 +96,20 @@ export interface SponsorHealth extends Assessment {
   toBlock: bigint;
   locked: bigint;
   pending: bigint;
+  /** First block the pending exit can be claimed in; null if none is pending or the registry does not say. */
+  readyBlock: bigint | null;
   txCount?: number;
+}
+
+/**
+ * Decodes a `withdrawalOf` reply: two words (amount, readyBlock), or one word (amount only) from an
+ * older registry. A short or empty reply is read as a quantity (empty means nothing pending).
+ */
+export function decodeWithdrawal(raw: string): { amount: bigint; readyBlock: bigint | null } {
+  const hex = (raw || '0x').replace(/^0x/i, '');
+  if (!/^[0-9a-f]*$/i.test(hex)) throw new Error(`withdrawalOf: not hex: ${raw}`);
+  if (hex.length >= 128) return { amount: BigInt(`0x${hex.slice(0, 64)}`), readyBlock: BigInt(`0x${hex.slice(64, 128)}`) };
+  return { amount: hex ? BigInt(`0x${hex.slice(0, 64)}`) : 0n, readyBlock: null };
 }
 
 /** Max block span per eth_getLogs request accepted by the Pharos Atlantic RPC. */
@@ -132,7 +150,9 @@ export async function checkSponsor(
     rpc.request({ method: 'eth_getBlockByNumber', params: [hex(fromBlock), false] }),
     countSponsored(rpc, sponsor, fromBlock + 1n, toBlock),
   ]);
-  const pending = BigInt(((pendingRaw as string) || '0x0').slice(0, 66));
+  const w = decodeWithdrawal(pendingRaw as string);
+  const pending = w.amount;
+  const readyBlock = pending === 0n ? null : w.readyBlock;
   const seconds = Number(BigInt((tTo as { timestamp: string }).timestamp) - BigInt((tFrom as { timestamp: string }).timestamp));
   const txCount = logs !== null && logs > 0 ? logs : undefined;
   return {
@@ -141,7 +161,8 @@ export async function checkSponsor(
     toBlock,
     locked,
     pending,
+    readyBlock,
     txCount,
-    ...assess({ locked, pending, lockedThen, seconds, txCount, ...opts }),
+    ...assess({ locked, pending, readyBlock, lockedThen, seconds, txCount, ...opts }),
   };
 }

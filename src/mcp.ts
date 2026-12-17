@@ -113,7 +113,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'lk_why',
     description:
-      'Explains mined sponsored transactions: sponsored, app call reverted (the sponsor paid), or declined by the sponsor (still included; the sender paid), from the sender balance around the block and the receipt fee. For a sponsor with a checkPayment view it adds the rule that decided, replayed on the state before the block. Read-only. Returns JSON with a verdict per transaction: sponsored, app-reverted, declined, sender-paid, self-paid or unclear.',
+      'Explains mined sponsored transactions: sponsored, app call reverted (the sponsor paid), or declined by the sponsor (still included; the sender paid), from the sender balance around the block and the receipt fee. For a sponsor with a checkPayment or explain view it adds the rule that decided, replayed on the state before the block. Read-only. Returns JSON with a verdict per transaction: sponsored, app-reverted, declined, sender-paid, self-paid or unclear.',
     command: 'why',
     json: true,
     params: { hashes: { kind: 'hashes', required: true, description: `Transaction hashes (1 to ${MAX_LIST}).` } },

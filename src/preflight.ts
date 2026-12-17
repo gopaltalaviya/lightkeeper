@@ -10,7 +10,7 @@ import {
   type Hex,
 } from 'viem';
 import { registryAbi, sponsorAbi } from './abi.ts';
-import { decodeCheckPayment, decisionText, encodeCheckPayment, type SponsorDecision } from './decision.ts';
+import { decisionText, previewDecision, type SponsorDecision } from './decision.ts';
 import { recoverPayer, type SponsoredTxFields } from './tx.ts';
 
 export type Status = 'pass' | 'warn' | 'fail';
@@ -29,7 +29,7 @@ export interface PreflightReport {
   requiredGas?: bigint;
   /** The payer's decoded rejection, when willPay reverted with a known custom error. */
   willPayError?: { name: string; args: readonly unknown[] };
-  /** The sponsor's own checkPayment answer (rule, reservation, remaining budget), when it exposes one. */
+  /** The sponsor's own checkPayment or explain answer (rule, reservation, remaining budget if known), when it exposes one. */
   decision?: SponsorDecision;
 }
 
@@ -265,23 +265,20 @@ export async function preflight(
     };
     const sponsorCall = (data: Hex) => client.call({ account: sender, to: tx.payer, data, ...pricing(data) });
     let yes = false;
-    // The sponsor's own explanation, when it has a checkPayment view. Optional: never a verdict by itself.
-    try {
-      decision = decodeCheckPayment((await sponsorCall(encodeCheckPayment(paymentContext(tx, sender)))).data);
-    } catch {
-      decision = undefined;
-    }
+    // The sponsor's own explanation, when it has a checkPayment or explain view. Optional: never a verdict by itself.
+    decision = await previewDecision(paymentContext(tx, sender), async (data) => (await sponsorCall(data)).data);
     try {
       const r = await sponsorCall(wpData);
       yes = r.data === `0x${'0'.repeat(63)}1`;
       const why = decision && !decision.approved ? `sponsor declines: ${decisionText(decision)}` : `sponsor returned ${r.data ?? '0x'} (must be exactly true)`;
       add('willPay', yes ? 'pass' : 'fail', yes ? 'sponsor would pay' : why);
-      if (yes && decision?.approved && decision.reserveWei > 0n && decision.remainingWei >= decision.reserveWei) {
-        const fits = decision.remainingWei / decision.reserveWei;
+      const remaining = decision?.remainingWei;
+      if (yes && decision?.approved && decision.reserveWei > 0n && remaining !== undefined && remaining >= decision.reserveWei) {
+        const fits = remaining / decision.reserveWei;
         add(
           'quota',
           fits <= 1n ? 'warn' : 'pass',
-          `reserves ${decision.reserveWei} wei (gasLimit x maxFeePerGas) of the sender's budget of ${decision.remainingWei} wei: ${fits === 1n ? 'this is the last such call the budget allows' : `${fits} such calls fit`}; a lower gasLimit or maxFeePerGas reserves less`,
+          `reserves ${decision.reserveWei} wei (gasLimit x maxFeePerGas) of the sender's budget of ${remaining} wei: ${fits === 1n ? 'this is the last such call the budget allows' : `${fits} such calls fit`}; a lower gasLimit or maxFeePerGas reserves less`,
         );
       }
     } catch (e) {

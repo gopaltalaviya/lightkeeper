@@ -3,12 +3,12 @@
  * it declined, which of its rules decided.
  *
  * Who paid is read from the chain (the sender's balance at blocks N-1 and N against the receipt fee).
- * The reason is the sponsor's own `checkPayment` view, replayed with the transaction's exact fields on
+ * The reason is the sponsor's own `checkPayment` (or, failing that, `explain`) view, replayed with the transaction's exact fields on
  * the state before its block. An earlier transaction in the same block can change that state, so the
  * reason is labelled as a replay, never as a receipt field.
  */
 import type { Address, Hex } from 'viem';
-import { decodeCheckPayment, decisionText, encodeCheckPayment, type SponsorDecision } from './decision.ts';
+import { decisionText, previewDecision, type SponsorDecision } from './decision.ts';
 import { paymentContext } from './preflight.ts';
 import type { RawRequest } from './rpc.ts';
 import { decodeSponsoredTx, recoverSender, type SponsoredTxFields } from './tx.ts';
@@ -27,7 +27,7 @@ export interface WhyReport {
   verdict: 'sponsored' | 'app-reverted' | 'declined' | 'sender-paid' | 'self-paid' | 'unclear';
   /** Value the call moved (0 when it did not succeed). */
   value: bigint;
-  /** The sponsor's checkPayment answer for this transaction, replayed on the state of `decisionBlock`. */
+  /** The sponsor's checkPayment or explain answer for this transaction, replayed on the state of `decisionBlock`. */
   decision?: SponsorDecision;
   /** The block whose state the replay used: the one before the transaction's block. */
   decisionBlock?: bigint;
@@ -38,11 +38,11 @@ export interface WhyReport {
 const hex = (n: bigint) => `0x${n.toString(16)}`;
 type Json = Record<string, string | undefined>;
 
-/** The sponsor's `checkPayment` answer for `tx` at `block`; undefined when it has none or it cannot be read. */
+/** The sponsor's `checkPayment` (else `explain`) answer for `tx` at `block`; undefined when it has neither or it cannot be read. */
 export async function replayDecision(req: RawRequest, tx: SponsoredTxFields, sender: Address, block: bigint | 'latest'): Promise<SponsorDecision | undefined> {
   try {
-    const data = encodeCheckPayment(paymentContext(tx, sender));
-    return decodeCheckPayment((await req('eth_call', [{ from: sender, to: tx.payer, data }, block === 'latest' ? 'latest' : hex(block)])) as Hex);
+    const tag = block === 'latest' ? 'latest' : hex(block);
+    return await previewDecision(paymentContext(tx, sender), async (data) => (await req('eth_call', [{ from: sender, to: tx.payer, data }, tag])) as Hex);
   } catch {
     return undefined;
   }
@@ -140,10 +140,14 @@ export function renderWhy(r: WhyReport): string {
   ];
   if (r.sponsored) {
     if (r.decision) {
-      const budget = r.decision.reserveWei > 0n ? `; reserves ${r.decision.reserveWei} wei of a budget of ${r.decision.remainingWei} wei` : `; sender budget ${r.decision.remainingWei} wei`;
-      out.push(`  sponsor's rule (checkPayment replayed on block ${r.decisionBlock}): ${decisionText(r.decision)}${budget}`);
+      const d = r.decision;
+      const reserve = d.source === 'explain' ? 'costs at most' : 'reserves';
+      const budget = d.remainingWei === undefined
+        ? d.reserveWei > 0n ? `; ${reserve} ${d.reserveWei} wei` : ''
+        : d.reserveWei > 0n ? `; ${reserve} ${d.reserveWei} wei of a budget of ${d.remainingWei} wei` : `; sender budget ${d.remainingWei} wei`;
+      out.push(`  sponsor's rule (${d.source} replayed on block ${r.decisionBlock}): ${decisionText(d)}${budget}`);
       if (r.replayAgrees === false) out.push('  note: the replay disagrees with what happened on-chain; an earlier transaction in the same block may have changed the state');
-    } else out.push('  the sponsor exposes no checkPayment preview (or the raw transaction is unavailable): its reason is not known');
+    } else out.push('  the sponsor exposes no decision preview (checkPayment or explain) (or the raw transaction is unavailable): its reason is not known');
   }
   return out.join('\n');
 }

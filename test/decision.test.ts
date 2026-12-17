@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { keccak256, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { decodeCheckPayment, encodeCheckPayment, decisionText } from '../src/decision.ts';
+import { decodeCheckPayment, decodeExplain, encodeCheckPayment, encodeExplain, decisionText } from '../src/decision.ts';
 import { paymentContext } from '../src/preflight.ts';
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from '../src/tx.ts';
 import { renderWhy, whyTx } from '../src/why.ts';
@@ -10,6 +10,7 @@ import type { RawRequest } from '../src/rpc.ts';
 const word = (n: bigint) => n.toString(16).padStart(64, '0');
 const reply = (code: bigint, reserve: bigint, remaining: bigint) => `0x${word(code)}${word(reserve)}${word(remaining)}` as Hex;
 const x = (n: bigint) => `0x${n.toString(16)}`;
+const explainReply = (code: bigint, worst: bigint) => `0x${word(code)}${word(worst)}` as Hex;
 
 const signer = privateKeyToAccount(keccak256(toHex('decision test')));
 const SPONSOR: Address = '0xfa219f1493d5ee63cebc266327e40f0a299d431b';
@@ -45,8 +46,36 @@ describe('sponsor decision preview (checkPayment)', () => {
   });
 });
 
+describe('QuotaSponsor decision preview (explain)', () => {
+  it('decodes the reason and the worst-case reservation; the budget left is not part of the reply', () => {
+    const d = decodeExplain(explainReply(10n, 600_000_000_000_000n))!;
+    expect(d).toMatchObject({ code: 10, name: 'NoCallsLeft', approved: false, reserveWei: 600_000_000_000_000n, source: 'explain' });
+    expect(d.remainingWei).toBeUndefined();
+    expect(decisionText(d)).toMatch(/NoCallsLeft: .*no sponsored calls left/);
+    expect(decodeExplain(explainReply(0n, 128n))).toMatchObject({ name: 'Ok', approved: true, reserveWei: 128n });
+    for (const [code, name] of [[1n, 'Paused'], [7n, 'TargetNotAllowed'], [8n, 'GasCapExceeded'], [9n, 'FeeCapExceeded'], [11n, 'NoWeiLeft']] as const)
+      expect(decodeExplain(explainReply(code, 0n))).toMatchObject({ name, approved: false });
+  });
+
+  it('does not read anything else as an explain decision', () => {
+    expect(decodeExplain(`0x${word(1n)}`)).toBeUndefined();
+    expect(decodeExplain(reply(0n, 1n, 2n))).toBeUndefined(); // a checkPayment reply is three words
+    expect(decodeExplain(explainReply(2n ** 200n, 0n))).toBeUndefined();
+    expect(decodeExplain('0x')).toBeUndefined();
+    expect(decodeExplain(explainReply(42n, 0n))).toMatchObject({ code: 42, name: 'decision 42', approved: false });
+  });
+
+  it('encodes explain(PaymentContext) with the QuotaSponsor selector', () => {
+    expect(encodeExplain(paymentContext(tx, signer.address)).slice(0, 10)).toBe('0x16e887a5');
+  });
+
+  it('marks a checkPayment decision with its source', () => {
+    expect(decodeCheckPayment(reply(0n, 1n, 2n))).toMatchObject({ source: 'checkPayment' });
+  });
+});
+
 /** A chain holding one mined sponsored tx from `signer`. */
-async function world(o: { status: string; senderLoss: bigint; decision?: Hex; noRaw?: boolean; fullJson?: boolean }) {
+async function world(o: { status: string; senderLoss: bigint; decision?: Hex; explain?: Hex; noRaw?: boolean; fullJson?: boolean }) {
   const raw = await signSponsoredTx(tx, signer);
   const hash = sponsoredTxHash(raw);
   const calls: { data: string; block: string }[] = [];
@@ -66,7 +95,12 @@ async function world(o: { status: string; senderLoss: bigint; decision?: Hex; no
       case 'eth_getBalance':
         return x(10n ** 18n - (p[1] === '0x65' ? o.senderLoss : 0n));
       case 'eth_call': {
-        calls.push({ data: (p[0] as { data: string }).data, block: p[1] as string });
+        const data = (p[0] as { data: string }).data;
+        calls.push({ data, block: p[1] as string });
+        if (data.startsWith('0x16e887a5')) {
+          if (!o.explain) throw Object.assign(new Error('execution reverted'), { code: 3, data: '0x' });
+          return o.explain;
+        }
         if (!o.decision) throw Object.assign(new Error('execution reverted'), { code: 3, data: '0x' });
         return o.decision;
       }
@@ -114,7 +148,7 @@ describe('lk why: explain a mined sponsored transaction', () => {
     const a = await whyTx((await world({ status: '0x0', senderLoss: FEE })).req, (await world({ status: '0x0', senderLoss: FEE })).hash);
     expect(a).toMatchObject({ verdict: 'declined' });
     expect(a.decision).toBeUndefined();
-    expect(renderWhy(a)).toMatch(/no checkPayment preview/);
+    expect(renderWhy(a)).toMatch(/no decision preview \(checkPayment or explain\)/);
     const w = await world({ status: '0x0', senderLoss: FEE, decision: reply(9n, 0n, 0n), noRaw: true });
     const b = await whyTx(w.req, w.hash);
     expect(b).toMatchObject({ verdict: 'declined' });
@@ -127,6 +161,17 @@ describe('lk why: explain a mined sponsored transaction', () => {
     expect(r.decision).toMatchObject({ name: 'WrongTarget' });
     // the replayed context is the one built from the signed transaction itself
     expect(w.calls[0].data).toBe(encodeCheckPayment(paymentContext(tx, signer.address)));
+  });
+
+  it('falls back to explain() for a sponsor without checkPayment (QuotaSponsor)', async () => {
+    const w = await world({ status: '0x0', senderLoss: FEE, explain: explainReply(10n, 600n), fullJson: true });
+    const r = await whyTx(w.req, w.hash);
+    expect(r).toMatchObject({ verdict: 'declined', replayAgrees: true, decisionBlock: 100n });
+    expect(r.decision).toMatchObject({ name: 'NoCallsLeft', source: 'explain' });
+    const text = renderWhy(r);
+    expect(text).toMatch(/sponsor's rule \(explain replayed on block 100\): NoCallsLeft/);
+    expect(text).not.toMatch(/budget of/);
+    expect(w.calls.map((c) => c.data.slice(0, 10))).toEqual(['0xba6e0dc6', '0x16e887a5']);
   });
 
   it('labels the replay with its block and says whether it agrees with the chain', async () => {

@@ -782,8 +782,14 @@ contract GuardedSponsorTest is TestBase {
         vm.prank(owner);
         sponsor.requestWithdraw(0.4 ether);
         assertEq(reg.lockedBalanceOf(address(sponsor)), 0.6 ether, "locked reduced");
-        assertEq(reg.withdrawalOf(address(sponsor)), 0.4 ether, "pending withdrawal");
+        (uint256 pending, uint256 readyBlock) = reg.withdrawalOf(address(sponsor));
+        assertEq(pending, 0.4 ether, "pending withdrawal");
+        assertEq(readyBlock, block.number + reg.getWithdrawDelayBlocks(), "claimable after the delay");
         address payable to = payable(address(0xBEEF));
+        vm.prank(owner);
+        vm.expectRevert(bytes("withdrawal not ready"));
+        sponsor.claimWithdraw(to);
+        vm.roll(readyBlock);
         vm.expectEmit(true, false, false, true, address(sponsor));
         emit WithdrawClaimed(to, 0.4 ether);
         vm.prank(owner);
@@ -814,6 +820,7 @@ contract GuardedSponsorTest is TestBase {
         uint64 dl = soon();
         bytes memory op1 = abi.encodeCall(GuardedSponsor.requestWithdraw, (1 ether));
         sponsor.adminExec(op1, dl, adminSig(op1, 0, dl));
+        vm.roll(block.number + reg.getWithdrawDelayBlocks());
         address payable to = payable(address(0xCAFE));
         bytes memory op2 = abi.encodeCall(GuardedSponsor.claimWithdraw, (to));
         sponsor.adminExec(op2, dl, adminSig(op2, 1, dl));
@@ -1129,10 +1136,12 @@ contract GuardedSponsorTest is TestBase {
         sponsor.fund{value: 1 ether}();
         vm.startPrank(owner);
         sponsor.requestWithdraw(0.4 ether);
+        vm.roll(block.number + reg.getWithdrawDelayBlocks());
         vm.expectRevert(bytes("transfer failed"));
         sponsor.claimWithdraw(payable(address(app)));
         vm.stopPrank();
-        assertEq(reg.withdrawalOf(address(sponsor)), 0.4 ether, "claim rolled back, still pending");
+        (uint256 pending,) = reg.withdrawalOf(address(sponsor));
+        assertEq(pending, 0.4 ether, "claim rolled back, still pending");
     }
 }
 

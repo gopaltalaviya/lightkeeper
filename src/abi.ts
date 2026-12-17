@@ -13,7 +13,9 @@ export const sponsorAbi = parseAbi([
 /** SponsorRegistry functions observed on Pharos Atlantic (selectors resolved from deployed bytecode). */
 export const registryAbi = parseAbi([
   'function lockedBalanceOf(address payer) view returns (uint256)',
-  'function withdrawalOf(address payer) view returns (uint256)',
+  // Atlantic returns two words: the pending exit and the first block it can be claimed in
+  'function withdrawalOf(address payer) view returns (uint256 amount, uint256 readyBlock)',
+  'function getWithdrawDelayBlocks() view returns (uint256)',
   'function maxGasPriceOf(address payer) view returns (uint256)',
   'function lock() payable',
   'function lockFor(address payer) payable',

@@ -251,6 +251,7 @@ contract QuotaSponsorTest is TestBase {
         sponsor.fund{value: 1 ether}();
         vm.startPrank(owner);
         sponsor.requestWithdraw(1 ether);
+        vm.roll(block.number + registry.getWithdrawDelayBlocks());
         vm.expectRevert(QuotaSponsor.TransferFailed.selector);
         sponsor.claimWithdraw(payable(address(app))); // DemoApp has no receive()
         vm.stopPrank();
@@ -317,6 +318,7 @@ contract QuotaSponsorTest is TestBase {
         vm.startPrank(owner);
         sponsor.requestWithdraw(2 ether);
         address payable to = payable(address(0xBEEF));
+        vm.roll(block.number + registry.getWithdrawDelayBlocks());
         sponsor.claimWithdraw(to);
         assertEq(to.balance, 2 ether, "claimed and forwarded");
 

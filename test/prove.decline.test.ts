@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeFunctionData, keccak256, parseAbi, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { renderProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
+import { renderProof, renderSavedProof, runProof, type ProofConfig, type ProveDeps, type Who } from '../src/prove.ts';
 
 const key = (w: string) => keccak256(toHex(`decline test ${w}`));
 const KEYS: Record<Who, Hex> = { A: key('A'), B: key('B'), C: key('C') };
@@ -37,6 +37,8 @@ interface Opts {
   quota: (block: string) => bigint;
   /** Whether the sponsor has a checkPayment view. */
   check?: boolean;
+  /** Whether the sponsor has QuotaSponsor's explain view (declined senders: NoCallsLeft). */
+  explain?: boolean;
 }
 
 function chain(o: Partial<Opts> = {}) {
@@ -69,6 +71,10 @@ function chain(o: Partial<Opts> = {}) {
             if (!opt.check) throw revert();
             const w = (n: bigint) => n.toString(16).padStart(64, '0');
             return declined(p[0].from) ? `0x${w(9n)}${w(128n)}${w(0n)}` : `0x${w(0n)}${w(128n)}${w(1000n)}`;
+          }
+          if (opt.explain && p[0].data.startsWith('0x16e887a5')) {
+            const w = (n: bigint) => n.toString(16).padStart(64, '0');
+            return declined(p[0].from) ? `0x${w(10n)}${w(600n)}` : `0x${w(0n)}${w(600n)}`;
           }
           if (p[0].data.startsWith(toFunctionSelector(QUOTA))) return `0x${opt.quota((params as string[])[1]).toString(16).padStart(64, '0')}`;
           return declined(p[0].from) ? FALSE : TRUE;
@@ -206,5 +212,29 @@ describe('a sponsor decline that is still included (status 0, the sender pays)',
     }, REGISTRY, 'https://e.x');
     expect(asked.join('\n')).toContain(s.results[0].hash);
     expect(md).toMatch(/## Fee attribution/);
+  });
+});
+
+describe('render-only: the proof re-rendered from a saved state', () => {
+  it('rewrites the markdown from the state file without signing or sending, naming the explain reason', async () => {
+    const c = chain({ decline: [ADDR.C], explain: true });
+    const s = await runProof(cfg(), deps(c.req), { execute: true, statePath, only: ['c-unauthorised'] });
+    expect(c.sent).toHaveLength(1);
+    const asked: string[] = [];
+    const md = await renderSavedProof(cfg(), statePath, async (m, p) => {
+      asked.push(m);
+      return c.req(m, p);
+    }, REGISTRY, 'https://e.x');
+    expect(c.sent).toHaveLength(1); // nothing new was sent
+    expect(asked.filter((m) => /^eth_send|^eth_sign/.test(m))).toEqual([]);
+    const row = md.split('\n').find((l) => l.includes('`c-unauthorised`'))!;
+    expect(row).toContain(`https://e.x/tx/${s.results[0].hash}`);
+    expect(row).toMatch(/sponsor's rule \(explain replayed on block 100\): NoCallsLeft/);
+  });
+
+  it('refuses a missing state file instead of running the proof', async () => {
+    const c = chain();
+    await expect(renderSavedProof(cfg(), join(dir, 'missing.json'), c.req, REGISTRY, 'https://e.x')).rejects.toThrow(/no proof state/);
+    expect(c.sent).toHaveLength(0);
   });
 });

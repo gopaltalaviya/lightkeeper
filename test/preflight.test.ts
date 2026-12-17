@@ -77,6 +77,26 @@ describe('preflight', () => {
     expect(r.checks.find((c) => c.id === 'willPay')?.detail).toContain('NotAuthorized');
   });
 
+  it('names the QuotaSponsor reason from explain when the sponsor has no checkPayment', async () => {
+    const c = client({ willPay: word(0n) });
+    const inner = c.call;
+    const asked: string[] = [];
+    c.call = async (a) => {
+      if (a.to !== SPONSOR) return inner(a);
+      asked.push(a.data.slice(0, 10));
+      if (a.data.startsWith('0xba6e0dc6')) throw Object.assign(new Error('execution reverted'), { code: 3, data: '0x' });
+      if (a.data.startsWith('0x16e887a5')) return { data: `${word(10n)}${word(600n).slice(2)}` as Hex }; // NoCallsLeft, worst case 600
+      return inner(a);
+    };
+    const r = await run(c);
+    expect(asked.slice(0, 2)).toEqual(['0xba6e0dc6', '0x16e887a5']);
+    expect(r.decision).toMatchObject({ name: 'NoCallsLeft', source: 'explain', approved: false });
+    expect(r.decision!.remainingWei).toBeUndefined();
+    expect(status(r, 'willPay')).toBe('fail');
+    expect(r.checks.find((x) => x.id === 'willPay')?.detail).toMatch(/sponsor declines: NoCallsLeft: .*no sponsored calls left/);
+    expect(r.checks.find((x) => x.id === 'quota')).toBeUndefined();
+  });
+
   it('rejects a non-canonical willPay return', async () => {
     const r = await run(client({ willPay: word(2n) }));
     expect(status(r, 'willPay')).toBe('fail');
@@ -236,7 +256,8 @@ describe('preflight prices the sponsor calls at the block base fee', () => {
   it('prices at base + min(tip, maxFee - base), with the tx gasLimit plus the call intrinsic gas, on the base-fee block', async () => {
     const { c, seenCalls } = sponsor();
     await run(c, tx({ maxFeePerGas: 2n * BASE, maxPriorityFeePerGas: BASE / 2n }));
-    expect(seenCalls.map((s) => s.kind)).toEqual(['call', 'call', 'estimate']); // checkPayment, willPay, willPay gas
+    // checkPayment, explain (the mock has neither view), willPay, willPay gas
+    expect(seenCalls.map((s) => [s.kind, s.data.slice(0, 10)])).toEqual([['call', '0xba6e0dc6'], ['call', '0x16e887a5'], ['call', WILLPAY], ['estimate', WILLPAY]]);
     for (const s of seenCalls) {
       expect(s.gasPrice).toBe(BASE + BASE / 2n);
       expect(s.gas).toBe(90_000n + 21_000n + intrinsicGas({ ...tx(), data: s.data, payerData: '0x' }) - 21_000n);

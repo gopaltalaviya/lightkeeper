@@ -135,6 +135,18 @@ describe('spend report', () => {
     expect(r.senders.find((s) => s.sender === A)!.reserved).toBe(1000n);
   });
 
+  it('says when declines cannot be seen (an event search finds approvals only), instead of reporting 0 paid', async () => {
+    const r = await spendReport(fake(), REG, SP, [h(1), h(4)], undefined, { declinesVisible: false });
+    expect(r.declinesVisible).toBe(false);
+    const table = renderReport(r, 'table');
+    expect(table).not.toMatch(/senders paid 0 wei for declined requests/);
+    expect(table).toMatch(/declined requests emit no event.*--scan.*hashes/);
+    expect(JSON.parse(renderReport(r, 'json')).declinesVisible).toBe(false);
+    const listed = await spendReport(fake(), REG, SP, [h(1), h(2), h(4)]);
+    expect(listed.declinesVisible).toBe(true);
+    expect(renderReport(listed, 'table')).toMatch(/senders paid 50 wei for declined requests/);
+  });
+
   it('renders a table, JSON and CSV', async () => {
     const r = await spendReport(fake(), REG, SP, [h(1), h(2), h(4)]);
     const table = renderReport(r, 'table');

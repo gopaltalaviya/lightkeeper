@@ -11,6 +11,7 @@ export * from './why.ts';
 export * from './monitor.ts';
 export * from './report.ts';
 export * from './voucher.ts';
+export * from './verify-code.ts';
 export * from './rpc.ts';
 export * from './abi.ts';
 export * from './guard-abi.ts';

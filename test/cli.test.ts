@@ -287,6 +287,33 @@ describe('lk CLI', () => {
     expect(d.out.join('\n')).toMatch(/critical/i);
   });
 
+  it('verify-code: matches the QuotaSponsor artifact with immutables filled in, exit 1 when a byte differs', async () => {
+    const art = JSON.parse(readFileSync(new URL('../contracts/out/QuotaSponsor.sol/QuotaSponsor.json', import.meta.url), 'utf8'));
+    const code: string = art.deployedBytecode.object;
+    const refs = Object.values(art.deployedBytecode.immutableReferences as Record<string, { start: number; length: number }[]>).flat();
+    let filled = code;
+    for (const r of refs) filled = filled.slice(0, 2 + r.start * 2) + 'ab'.repeat(r.length) + filled.slice(2 + (r.start + r.length) * 2);
+    const run = async (onchain: string) => {
+      const d = deps(world());
+      d.request = async (m) => (m === 'eth_getCode' ? onchain : Promise.reject(new Error(m)));
+      return { code: await main(['verify-code', SPONSOR, '--artifact', 'QuotaSponsor'], d), out: d.out.join('\n') };
+    };
+    const ok = await run(filled);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatch(/match\s+yes/);
+    expect(ok.out).toMatch(new RegExp(`size\\s+${(code.length - 2) / 2} bytes`));
+    const bad = await run(filled.slice(0, 22) + (filled.slice(22, 24) === 'ff' ? '00' : 'ff') + filled.slice(24));
+    expect(bad.code).toBe(1);
+    expect(bad.out).toMatch(/match\s+no/);
+    expect(bad.out).toMatch(/first difference\s+byte 10/);
+  });
+
+  it('verify-code: needs an address', async () => {
+    const d = deps(world());
+    expect(await main(['verify-code'], d)).toBe(1);
+    expect(d.err.join('\n')).toMatch(/verify-code needs/);
+  });
+
   it('prints usage and fails on an unknown command', async () => {
     const d = deps(world());
     expect(await main(['nope'], d)).toBe(1);
@@ -371,6 +398,18 @@ describe('lk report', () => {
     };
     expect(await main(['report', SPONSOR, '--from-block', '10', '--to-block', '11', '--scan', '--csv'], d)).toBe(0);
     expect(d.out.join('\n').trim()).toBe('sender,sponsored,app_reverts,declined,sponsor_paid_wei,sender_paid_wei,reserved_wei');
+  });
+
+  it('an event search alone says it cannot see declines, instead of "senders paid 0 wei"', async () => {
+    const d = none();
+    d.request = async (m) => {
+      if (m === 'eth_getLogs') return [];
+      throw new Error(`unexpected ${m}`);
+    };
+    expect(await main(['report', SPONSOR, '--from-block', '10', '--to-block', '11'], d)).toBe(0);
+    const out = d.out.join('\n');
+    expect(out).toMatch(/declined requests emit no event/);
+    expect(out).not.toMatch(/for declined requests/);
   });
 
   it('is listed in the usage text', async () => {

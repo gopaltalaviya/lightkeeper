@@ -77,9 +77,11 @@ export interface SpendReport {
   totals: { txs: number; sponsorPaid: bigint; senderPaid: bigint; mismatches: number };
   /** Hashes given that this sponsor did not pay for (another payer, or not sponsored). */
   ignored: Hex[];
+  /** False when the hashes came from Sponsored events: a decline emits none, so declines were not looked at. */
+  declinesVisible: boolean;
 }
 
-export async function spendReport(rpc: RpcClient, registry: Address, sponsor: Address, hashes: Hex[], reserved?: Map<string, bigint>): Promise<SpendReport> {
+export async function spendReport(rpc: RpcClient, registry: Address, sponsor: Address, hashes: Hex[], reserved?: Map<string, bigint>, opts: { declinesVisible?: boolean } = {}): Promise<SpendReport> {
   const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const unique = [...new Map(hashes.map((x) => [x.toLowerCase(), x])).values()];
   const r = unique.length ? await reconcile(rpc, registry, unique) : { txs: [], blocks: [], senders: [] };
@@ -116,6 +118,7 @@ export async function spendReport(rpc: RpcClient, registry: Address, sponsor: Ad
       mismatches: blocks.filter((b) => b.verdict === 'mismatch').length,
     },
     ignored,
+    declinesVisible: opts.declinesVisible ?? true,
   };
 }
 
@@ -126,7 +129,10 @@ export function renderReport(r: SpendReport, format: 'table' | 'json' | 'csv'): 
     for (const s of r.senders) rows.push([s.sender, s.sponsored, s.appReverts, s.declined, s.sponsorPaid, s.senderPaid, s.reserved ?? ''].join(','));
     return rows.join('\n') + '\n';
   }
-  const out = [`Spend report for sponsor ${r.sponsor}: ${r.totals.txs} transactions, sponsor paid ${r.totals.sponsorPaid} wei, senders paid ${r.totals.senderPaid} wei for declined requests.`, ''];
+  const declines = r.declinesVisible
+    ? `senders paid ${r.totals.senderPaid} wei for declined requests.`
+    : 'declined requests emit no event, so this event search does not see them: use --scan or pass their hashes.';
+  const out = [`Spend report for sponsor ${r.sponsor}: ${r.totals.txs} transactions, sponsor paid ${r.totals.sponsorPaid} wei; ${declines}`, ''];
   for (const s of r.senders) {
     out.push(
       `${s.sender}: ${s.sponsored} sponsored, ${s.appReverts} app reverts (charged to the sponsor), ${s.declined} declined (sender paid); ` +

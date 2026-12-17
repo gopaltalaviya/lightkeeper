@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { encodeAbiParameters, type Address } from 'viem';
-import { assess, checkSponsor, SPONSORED_TOPIC } from '../src/monitor.ts';
+import { assess, checkSponsor, decodeWithdrawal, SPONSORED_TOPIC } from '../src/monitor.ts';
 import type { RpcClient } from '../src/attribute.ts';
 
 const REG: Address = '0x6971878d08a820dcd2ac83a879752788ade4f6c5';
@@ -91,5 +91,53 @@ describe('checkSponsor', () => {
     const r = await checkSponsor(rpc, REG, SP, { windowBlocks: 2500 });
     expect(ranges.map(([a, b]) => b - a + 1n).reduce((a, b) => a + b, 0n)).toBe(2500n);
     expect(r.txCount).toBe(3);
+  });
+
+  const exitRpc = (withdrawal: string): RpcClient => ({
+    async request({ method, params }) {
+      const p = params as unknown[];
+      if (method === 'eth_blockNumber') return x(1000n);
+      if (method === 'eth_getBlockByNumber') return { timestamp: x(p[0] === x(1000n) ? 13_600n : 10_000n) };
+      if (method === 'eth_call') {
+        const data = (p[0] as { data: string }).data;
+        if (data.startsWith('0x59355736')) return x(10n * ETH); // lockedBalanceOf
+        if (data.startsWith('0x14bf9d2b')) return withdrawal; // withdrawalOf
+        throw new Error(`unexpected call ${data.slice(0, 10)}`);
+      }
+      if (method === 'eth_getLogs') return [];
+      throw new Error(method);
+    },
+  });
+
+  it('reports a pending exit with its claimable block from the two-word withdrawalOf reply', async () => {
+    const reply = encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [5n * ETH, 1256n]);
+    const r = await checkSponsor(exitRpc(reply), REG, SP);
+    expect(r.pending).toBe(5n * ETH);
+    expect(r.readyBlock).toBe(1256n);
+    expect(r.status).toBe('critical');
+    expect(r.reasons.join('\n')).toContain(`exit pending: ${5n * ETH} wei, claimable from block 1256`);
+  });
+
+  it('still reads the amount from an older one-word reply, with the claimable block unknown', async () => {
+    const reply = encodeAbiParameters([{ type: 'uint256' }], [7n]);
+    const r = await checkSponsor(exitRpc(reply), REG, SP);
+    expect(r.pending).toBe(7n);
+    expect(r.readyBlock).toBeNull();
+    expect(r.reasons.join('\n')).toContain('exit pending: 7 wei, claimable from block unknown');
+  });
+
+  it('reports no exit when both words are zero', async () => {
+    const r = await checkSponsor(exitRpc(encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [0n, 0n])), REG, SP);
+    expect(r.pending).toBe(0n);
+    expect(r.reasons.join('\n')).not.toMatch(/exit pending/);
+  });
+});
+
+describe('decodeWithdrawal', () => {
+  it('decodes two words, one word, a short quantity and an empty reply', () => {
+    expect(decodeWithdrawal(encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [3n, 9n]))).toEqual({ amount: 3n, readyBlock: 9n });
+    expect(decodeWithdrawal(encodeAbiParameters([{ type: 'uint256' }], [3n]))).toEqual({ amount: 3n, readyBlock: null });
+    expect(decodeWithdrawal('0x5')).toEqual({ amount: 5n, readyBlock: null });
+    expect(decodeWithdrawal('0x')).toEqual({ amount: 0n, readyBlock: null });
   });
 });

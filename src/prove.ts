@@ -39,6 +39,13 @@ export interface ProofConfig {
   sponsorReads?: string[];
   /** Set when the sponsor has room for exactly one more call: runs the concurrency bonus case. */
   microPool?: boolean;
+  /**
+   * Set when A has exactly one sponsored call left on a per-sender quota sponsor (QuotaSponsor): runs only
+   * two A requests in one block, to show the quota admits at most one. Needs a `sponsorReads` getter whose
+   * first output is `callsLeft` (e.g. QuotaSponsor's `quotas(address)`); the race is not sent unless it
+   * reads exactly 1. Not the micro-pool race, and cannot be combined with `microPool`.
+   */
+  quotaRace?: boolean;
   /** payer_data C sends while claiming A's authorisation (e.g. a voucher issued to A). Default: abi.encode(A). */
   spoofPayerData?: Hex;
   /**
@@ -125,6 +132,16 @@ export function cases(cfg: ProofConfig): CaseDef[] {
     { id: 'interleaved-a', boundary: 'B: fee attribution and quota', title: 'A and B interleaved: A', who: 'A', expect: 'success', group: 'interleaved', spec: (c) => ({ to: c.app, data: callData(c, 3n) }) },
     { id: 'interleaved-b', boundary: 'B: fee attribution and quota', title: 'A and B interleaved: B', who: 'B', expect: 'success', group: 'interleaved', spec: (c) => ({ to: c.app, data: callData(c, 4n) }) },
   ];
+  if (cfg.quotaRace && cfg.microPool) throw new Error('quotaRace and microPool cannot both be set: they are two different races, run them as separate proofs');
+  if (cfg.quotaRace) {
+    // A has one call left: any other A case would spend it before the race.
+    const title = 'Per-sender quota under same-block contention: A has exactly one call left and sends two';
+    list.length = 0;
+    list.push(
+      { id: 'race-a1', boundary: 'C: concurrency (bonus)', title: `${title} (first)`, who: 'A', expect: 'success', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 7n) }) },
+      { id: 'race-a2', boundary: 'C: concurrency (bonus)', title: `${title} (second; at most one of the two may be approved)`, who: 'A', expect: 'rejected', group: 'race', spec: (c) => ({ to: c.app, data: callData(c, 8n) }) },
+    );
+  }
   if (cfg.microPool) {
     // A micro-pool sponsor holds one request: any other case would spend it before the race.
     list.length = 0;
@@ -169,10 +186,17 @@ export interface CaseResult {
   quotaCheck?: string;
   /** What the sender's balance lost across the block of a sponsored tx. Set when the sponsor declined: the tx is still included and the sender pays. */
   senderPaidWei?: string;
-  /** The rule the sponsor's checkPayment view named in preflight, when it declined and has such a view. */
+  /** The rule the sponsor's checkPayment or explain view named in preflight, when it declined and has such a view. */
   sponsorDecision?: string;
   /** Why the payer of a mined sponsored tx could not be established; such a case always fails. */
   payerUnclear?: string;
+  /** gasUsed x effectiveGasPrice from the receipt, when the node reports the price. */
+  feeWei?: string;
+  /**
+   * Set when two or more sponsored requests of one sender were mined in one block: who paid and the quota
+   * change can only be judged for them together (the sender's balance and quota at N-1 and N are shared).
+   */
+  joint?: { ok: boolean; detail: string };
 }
 
 export interface Snapshot {
@@ -259,9 +283,10 @@ const isPending = (r: CaseResult) => r.executed && !!r.raw && (r.outcome === und
  * rejection now is genuine only if the nonce is still free; if another tx used it, the case proves nothing.
  * Returns true when the case is settled by this step.
  */
-async function resend(deps: ProveDeps, res: CaseResult): Promise<boolean> {
+async function resend(deps: ProveDeps, res: CaseResult, taken?: { ok: boolean }): Promise<boolean> {
   if (await deps.req('eth_getTransactionReceipt', [res.hash])) return false;
   const b = await broadcast(deps.req, res.raw!);
+  if (taken) taken.ok = b.accepted === true;
   if (b.accepted !== false) return false;
   const latest = BigInt((await deps.req('eth_getTransactionCount', [res.sender, 'latest'])) as string);
   const consumed = res.nonce === undefined || latest > BigInt(res.nonce);
@@ -296,6 +321,9 @@ async function recordMined(deps: ProveDeps, res: CaseResult, rc: Receipt, cfg?: 
   res.outcome = rc.status === '0x1' ? 'success' : 'reverted';
   delete res.senderPaidWei;
   delete res.payerUnclear;
+  delete res.joint;
+  delete res.feeWei;
+  if (rc.effectiveGasPrice) res.feeWei = (BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice)).toString();
   if (!res.selfPaid) {
     // Exactly two balance changes are evidence: 0 (the sponsor paid) and minus the fee (the sender paid).
     // Anything else, or an unreadable balance, leaves the payer unestablished and the case fails.
@@ -314,6 +342,88 @@ async function recordMined(deps: ProveDeps, res: CaseResult, rc: Receipt, cfg?: 
     }
   }
   if (cfg) res.quota = await quotaAround(deps.req, cfg, res.sender, block);
+}
+
+/** A's callsLeft from a rendered sponsor read ("callsLeft=1 weiLeft=..."), when the read names it. */
+const callsLeftOf = (v: string): bigint | undefined => {
+  const m = /(?:^|\s)callsLeft=(\d+)/.exec(v);
+  return m ? BigInt(m[1]) : undefined;
+};
+
+/**
+ * Re-judges sponsored requests of one sender mined in the same block together. Per case, the sender's
+ * balance delta across the block is the sum of every request's effect, and the quota reads at N-1 and N
+ * show all of them at once, so each case alone would be misjudged. Jointly: the balance must have dropped
+ * by exactly the fees of the declined requests (a unique subset of the status-0 ones), and the quota must
+ * have moved by the number approved (callsLeft by exactly that number, when a read names callsLeft).
+ */
+async function settleJoint(deps: ProveDeps, state: ProofState, cfg: ProofConfig, ids: Set<string>): Promise<void> {
+  const groups = new Map<string, CaseResult[]>();
+  for (const r of state.results) {
+    if (!r.executed || !r.block || r.selfPaid || !(r.outcome === 'success' || r.outcome === 'reverted' || r.outcome === 'rejected')) continue;
+    const k = `${r.sender.toLowerCase()}@${r.block}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  for (const members of groups.values()) {
+    if (members.length < 2 || !members.some((m) => ids.has(m.id))) continue;
+    const block = BigInt(members[0].block!);
+    const names = members.map((m) => m.id).join(', ');
+    for (const m of members) {
+      delete m.payerUnclear;
+      delete m.senderPaidWei;
+    }
+    // who paid: status 1 means the sponsor approved; a status-0 request was either declined (the sender
+    // paid its fee) or approved with the app reverting (the sponsor paid)
+    let declined: CaseResult[] | undefined;
+    let why = '';
+    try {
+      const at = async (b: bigint) => BigInt((await deps.req('eth_getBalance', [members[0].sender, `0x${b.toString(16)}`])) as string);
+      const delta = (await at(block)) - (await at(block - 1n));
+      const status0 = members.filter((m) => m.outcome !== 'success');
+      if (members.some((m) => m.feeWei === undefined)) why = 'a receipt has no effective gas price';
+      else {
+        const fits: CaseResult[][] = [];
+        for (let mask = 0; mask < 1 << status0.length; mask++) {
+          const set = status0.filter((_, i) => mask & (1 << i));
+          if (set.reduce((t, m) => t + BigInt(m.feeWei!), 0n) === -delta) fits.push(set);
+        }
+        if (fits.length === 1) declined = fits[0];
+        else why = `the sender balance moved by ${delta} wei in block ${block}, which ${fits.length ? 'more than one' : 'no'} set of declined requests explains`;
+      }
+    } catch (e) {
+      why = `could not read the sender balance around block ${block} (${(e as Error).message.split('\n')[0]})`;
+    }
+    if (!declined) {
+      for (const m of members) {
+        m.payerUnclear = `${names} mined together: ${why}; who paid is not established`;
+        m.joint = { ok: false, detail: `joint check of ${names} in block ${block} failed: who paid is not established` };
+      }
+      continue;
+    }
+    for (const m of members) {
+      if (declined.includes(m)) Object.assign(m, { outcome: 'rejected', senderPaidWei: m.feeWei });
+      else if (m.outcome === 'rejected') m.outcome = 'reverted'; // the sponsor paid: approved, the app call reverted
+    }
+    const approvedN = members.filter(approved).length;
+    const reads = Object.entries(members[0].quota ?? {}).filter(([, v]) => !v.before.startsWith('error') && !v.after.startsWith('error'));
+    let ok = true;
+    const parts: string[] = [];
+    for (const [k, v] of reads) {
+      const b = callsLeftOf(v.before);
+      const a = callsLeftOf(v.after);
+      if (b !== undefined && a !== undefined) {
+        if (b - a !== BigInt(approvedN)) ok = false;
+        parts.push(`${k} callsLeft ${b} → ${a}`);
+      } else {
+        if ((v.before !== v.after) !== approvedN > 0) ok = false;
+        parts.push(`${k} ${v.before === v.after ? 'unchanged' : 'changed'}`);
+      }
+    }
+    const detail = reads.length
+      ? `${names} mined together in block ${block}: ${approvedN} approved, ${members.length - approvedN} declined; ${parts.join('; ')}${ok ? ': quota moved by the approved requests only' : ': quota change does not match the approved requests'}`
+      : `${names} mined together in block ${block}: ${approvedN} approved; quota not checked: configure sponsorReads with a quota getter`;
+    for (const m of members) m.joint = { ok, detail };
+  }
 }
 
 /** Sets pass/fail for executed cases, including the race rule (at most one approval). */
@@ -337,7 +447,10 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
       }
     }
     // A request the sponsor declined must leave the sender's quota exactly where it was.
-    if (r.outcome === 'rejected' && r.block && r.quota) {
+    if (r.joint) {
+      r.quotaCheck = r.joint.detail;
+      if (!r.joint.ok) r.pass = false;
+    } else if (r.outcome === 'rejected' && r.block && r.quota) {
       const reads = Object.entries(r.quota).filter(([, v]) => !v.before.startsWith('error') && !v.after.startsWith('error'));
       const moved = reads.filter(([, v]) => v.before !== v.after).map(([k]) => k);
       if (moved.length) {
@@ -354,10 +467,14 @@ function judge(state: ProofState, cfg: ProofConfig, log: (s: string) => void, id
   }
   const race = state.results.filter((r) => r.id.startsWith('race-') && r.executed && settled(r));
   if (race.length && race.some((r) => ids.has(r.id))) {
-    const ok = race.filter(approved).length <= 1;
+    // A quota race must show the quota at work: exactly one approved and one declined that was mined (a node
+    // refusal before inclusion says nothing about the quota). A pool race only needs at most one approval.
+    const ok = cfg.quotaRace
+      ? race.filter(approved).length === 1 && race.filter((r) => r.outcome === 'rejected' && !!r.block).length === 1
+      : race.filter(approved).length <= 1;
     // the race rule decides which outcome is acceptable, but never clears a failed payer or quota check
     const failedCheck = (r: CaseResult) =>
-      !!r.payerUnclear || !!r.quotaCheck?.startsWith('quota changed') || !!r.quotaCheck?.startsWith('the sender paid');
+      !!r.payerUnclear || (!!r.joint && !r.joint.ok) || !!r.quotaCheck?.startsWith('quota changed') || !!r.quotaCheck?.startsWith('the sender paid');
     for (const r of race) if (!r.nodeError?.startsWith('on resume')) r.pass = ok && !failedCheck(r);
   }
   for (const r of state.results) {
@@ -422,6 +539,27 @@ async function quotaAround(req: RawRequest, cfg: ProofConfig, sender: Address, b
   return out;
 }
 
+/**
+ * The quota race is only meaningful when A has exactly one call left. Reads the first `sponsorReads`
+ * getter whose first output is named `callsLeft`; returns why the race must not be sent, if it must not.
+ */
+export async function quotaRaceGuard(req: RawRequest, cfg: ProofConfig): Promise<string | undefined> {
+  const sig = (cfg.sponsorReads ?? []).find((s) => {
+    try {
+      return (parseAbi([s])[0] as AbiFunction).outputs[0]?.name === 'callsLeft';
+    } catch {
+      return false;
+    }
+  });
+  if (!sig) return 'the quota race needs a sponsorReads getter whose first output is callsLeft (e.g. "function quotas(address) view returns (uint32 callsLeft, uint128 weiLeft, uint64 version)") to check A has exactly one call left';
+  const r = await sponsorRead(req, cfg.sponsor, sig, cfg.accounts.A, 'latest');
+  if (r.value.startsWith('error')) return `could not read A's callsLeft (${r.name}: ${r.value})`;
+  const m = /^(?:callsLeft=)?(\d+)/.exec(r.value);
+  if (!m) return `could not read A's callsLeft from ${r.name}: ${r.value}`;
+  if (m[1] !== '1') return `A has ${m[1]} calls left; the quota race needs exactly 1 (two requests, one call)`;
+  return undefined;
+}
+
 /** Each group runs as a whole: selecting one member selects all. */
 function expandGroups(all: CaseDef[], only?: string[]): CaseDef[] {
   if (!only) return all;
@@ -460,16 +598,36 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     const pending = state.results.filter(isPending);
     // re-send everything first (a resumed race or interleave stays back-to-back), then wait
     const open = [];
+    // A sender's later request is not re-sent when the node did not take its earlier one (nonce gap).
+    const notTaken = new Set<string>();
     for (const r of pending) {
       deps.log(`resume ${r.id}: settling ${r.hash}`);
-      if (!(await resend(deps, r))) open.push(r);
+      const sender = r.sender.toLowerCase();
+      if (notTaken.has(sender)) {
+        // never re-broadcast; it may still have reached the node before the stop
+        const known = (await deps.req('eth_getTransactionReceipt', [r.hash])) ?? (await deps.req('eth_getTransactionByHash', [r.hash]).catch(() => 'unknown'));
+        if (known) open.push(r);
+        else {
+          Object.assign(r, { executed: false, raw: undefined, hash: undefined, nonce: undefined, outcome: undefined, blocked: `not sent: on resume the node refused or did not confirm ${r.who}'s earlier request` });
+          deps.log(`resume ${r.id}: not re-sent (${r.who}'s earlier request was not taken)`);
+        }
+        save(opts.statePath, state);
+        continue;
+      }
+      const taken = { ok: true };
+      if (!(await resend(deps, r, taken))) open.push(r);
+      if (!taken.ok || r.outcome === 'rejected') notTaken.add(sender);
       save(opts.statePath, state);
     }
     for (const r of open) {
       await settleReceipt(deps, r, false, cfg);
       save(opts.statePath, state);
     }
-    if (pending.length) judge(state, cfg, deps.log, new Set(pending.map((r) => r.id)));
+    const settledIds = new Set(pending.filter((r) => r.executed).map((r) => r.id));
+    if (settledIds.size) {
+      await settleJoint(deps, state, cfg, settledIds);
+      judge(state, cfg, deps.log, settledIds);
+    }
   }
 
   const done = new Set(state.results.filter((r) => r.executed).map((r) => r.id));
@@ -494,6 +652,22 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
   const stuck = new Set<Who>(state.results.filter((r) => r.executed && r.outcome === 'not mined').map((r) => r.who));
 
   for (const batch of batches) {
+    // A group runs whole or not at all: if a member is already recorded as executed (the node refused an
+    // earlier member and the later one was held back), sending the rest now would be a lone request, not
+    // a race or an interleave, and would spend quota outside the group. Groups are always signed together,
+    // so no legitimate resume leaves a group half executed.
+    const group = batch[0].group;
+    if (group && state.results.some((r) => r.executed && all.some((c) => c.id === r.id && c.group === group))) {
+      const why = 'not sent: its group partner is already settled; start a new state to run the group again';
+      for (const c of batch) {
+        const r = state.results.find((x) => x.id === c.id);
+        if (r) r.blocked = why;
+        else upsert(state, { id: c.id, who: c.who, sender: cfg.accounts[c.who], expect: c.expect, preflightOk: false, preflight: [], gasLimit: '0', executed: false, blocked: why });
+        deps.log(`skip ${c.id}: ${why}`);
+      }
+      save(opts.statePath, state);
+      continue;
+    }
     const halted = batch.find((c) => stuck.has(c.who));
     if (halted) {
       deps.log(`skip ${batch.map((c) => c.id).join(', ')}: account ${halted.who} has a tx that is not mined yet; re-run later`);
@@ -513,6 +687,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     }
     const prepared = [];
     const nonces = new Map<Who, bigint>();
+    const quotaBlock = cfg.quotaRace && batch.some((c) => c.group === 'race') ? await quotaRaceGuard(deps.req, cfg) : undefined;
     for (const c of batch) {
       const sender = cfg.accounts[c.who];
       const spec = { maxFee: fees.maxFee, tip: fees.tip, ...c.spec(cfg, deps.registry), payer: cfg.sponsor };
@@ -529,6 +704,19 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
         continue;
       }
       const { tx, r } = await sizedPreflight(deps.req, deps.registry, built, sender, spec.gas !== undefined);
+      const prevNonce = nonces.get(c.who);
+      if (prevNonce !== undefined && tx.nonce === prevNonce + 1n) {
+        // The second request of one sender in a group follows the first one's nonce: the account nonce
+        // check cannot pass before the first is mined. Only when the account is exactly at the first
+        // request's nonce is that expected; any other account nonce stays a failure.
+        for (const ch of r.checks) {
+          const acct = /account nonce is (\d+)/.exec(ch.detail)?.[1];
+          if (ch.id === 'nonce' && ch.status === 'fail' && acct !== undefined && BigInt(acct) === prevNonce) {
+            Object.assign(ch, { status: 'pass', detail: `nonce ${tx.nonce} follows the same sender's previous request in this group (account nonce ${acct})` });
+          }
+        }
+        r.ok = !r.checks.some((ch) => ch.status === 'fail');
+      }
       nonces.set(c.who, tx.nonce);
       const res: CaseResult = {
         id: c.id, who: c.who, sender, expect: c.expect, preflightOk: r.ok,
@@ -537,7 +725,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
       deps.log(`${c.id}: preflight ${r.ok ? 'PASS' : 'FAIL'}${r.ok ? '' : ` (${r.checks.filter((x) => x.status === 'fail').map((x) => x.detail).join('; ')})`}`);
       res.willPayError = r.willPayError?.name ?? (r.checks.find((x) => x.id === 'willPay')?.status === 'fail' ? 'undecoded revert' : undefined);
       if (r.decision && !r.decision.approved && r.checks.find((x) => x.id === 'willPay')?.status === 'fail') res.sponsorDecision = r.decision.name;
-      const why = predictionMismatch(c, r.checks);
+      const why = predictionMismatch(c, r.checks) ?? (c.group === 'race' ? quotaBlock : undefined);
       if (why) {
         res.blocked = why;
         deps.log(`${c.id}: ${opts.execute && !opts.force ? 'blocked' : 'warning'}: ${why}${opts.execute && !opts.force ? ' (not sent; --force to send anyway)' : ''}`);
@@ -563,10 +751,24 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
       }
       save(opts.statePath, state);
       // 2. Broadcast back-to-back (a group lands in the same block when possible), then settle each.
-      const sends = [];
-      for (const p of prepared) sends.push(await broadcast(deps.req, p.res.raw!));
+      //    A sender's later request is sent only if the node took its earlier one: otherwise its nonce
+      //    would leave a gap (queued forever) or the request would race nothing.
+      const sends: (Awaited<ReturnType<typeof broadcast>> | undefined)[] = [];
+      const notTaken = new Set<Who>();
+      for (const p of prepared) {
+        if (notTaken.has(p.c.who)) {
+          Object.assign(p.res, { executed: false, raw: undefined, hash: undefined, nonce: undefined, blocked: `not sent: the node refused or did not confirm ${p.c.who}'s earlier request in this group` });
+          sends.push(undefined);
+          continue;
+        }
+        const b = await broadcast(deps.req, p.res.raw!);
+        if (b.accepted !== true) notTaken.add(p.c.who);
+        sends.push(b);
+      }
+      save(opts.statePath, state);
       for (const [i, p] of prepared.entries()) {
         const b = sends[i];
+        if (!b) continue;
         if (b.accepted === false) Object.assign(p.res, { outcome: 'rejected', nodeError: b.error });
         else await settleReceipt(deps, p.res, false, cfg);
         if (p.res.outcome === 'not mined') stuck.add(p.c.who);
@@ -575,6 +777,7 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
     } else {
       for (const p of prepared) upsert(state, p.res);
     }
+    if (opts.execute) await settleJoint(deps, state, cfg, new Set(batch.map((c) => c.id)));
     judge(state, cfg, deps.log, new Set(batch.map((c) => c.id)));
     save(opts.statePath, state);
   }
@@ -591,7 +794,10 @@ export async function runProof(cfg: ProofConfig, deps: ProveDeps, opts: { execut
       await recordMined(deps, r, rc, cfg);
       fixed.add(r.id);
     }
-    if (fixed.size) judge(state, cfg, deps.log, fixed);
+    if (fixed.size) {
+      await settleJoint(deps, state, cfg, fixed);
+      judge(state, cfg, deps.log, fixed);
+    }
     state.final = await snapshot(deps.req, cfg, deps.registry);
     save(opts.statePath, state);
   }
@@ -617,6 +823,21 @@ async function signDirectWillPay(tx: SponsoredTxFields, account: PrivateKeyAccou
 }
 
 // ---------------------------------------------------------------- SUBMISSION_PROOF.md
+
+/**
+ * Re-renders the proof from a saved state file without running any case: nothing is signed or sent and
+ * no keys are needed. The chain is only read (the replayed sponsor decisions and the fee attribution);
+ * a send method is refused even if something asked for one.
+ */
+export async function renderSavedProof(cfg: ProofConfig, statePath: string, req: RawRequest, registry: Address, explorer: string): Promise<string> {
+  const state = loadState(statePath);
+  if (!state) throw new Error(`no proof state at ${statePath}: run the proof first, render-only only re-renders a saved state`);
+  const readOnly: RawRequest = async (method, params) => {
+    if (/^eth_send|^eth_sign|^personal_/.test(method)) throw new Error(`render-only: refusing ${method}`);
+    return req(method, params);
+  };
+  return renderProof(cfg, state, readOnly, registry, explorer);
+}
 
 export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawRequest, registry: Address, explorer: string): Promise<string> {
   const link = (h?: string) => (h ? `[\`${h.slice(0, 10)}…\`](${explorer}/tx/${h})` : '—');
@@ -651,12 +872,12 @@ export async function renderProof(cfg: ProofConfig, state: ProofState, req: RawR
     const d = defs.get(r.id);
     const declined = r.outcome === 'rejected' && !!r.block;
     const mined = r.outcome === 'success' || r.outcome === 'reverted' || declined;
-    // The sponsor's own reason: its checkPayment view, replayed with the mined tx's exact fields on block N-1.
+    // The sponsor's own reason: its checkPayment (else explain) view, replayed with the mined tx's exact fields on block N-1.
     let rule = '';
     if (declined && r.raw && !r.selfPaid) {
       try {
         const dec = await replayDecision(req, decodeSponsoredTx(r.raw), r.sender, BigInt(r.block!) - 1n);
-        if (dec && !dec.approved) rule = `sponsor's rule (checkPayment replayed on block ${BigInt(r.block!) - 1n}): ${dec.name}; `;
+        if (dec && !dec.approved) rule = `sponsor's rule (${dec.source} replayed on block ${BigInt(r.block!) - 1n}): ${dec.name}; `;
       } catch {
         rule = '';
       }

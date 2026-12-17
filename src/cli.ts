@@ -5,6 +5,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { bytesToHex, decodeErrorResult, isAddress, isHex, type Address, type Hex, formatEther } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
@@ -21,6 +22,7 @@ import { decisionText } from './decision.ts';
 import { renderWhy, whyTx } from './why.ts';
 import { findSponsoredTxs, renderReport, spendReport } from './report.ts';
 import { buildEcdsaPayerData, voucherDigest, type GuardDomain, type Voucher } from './voucher.ts';
+import { loadArtifact, verifyCode, type FoundryArtifact } from './verify-code.ts';
 
 export const ATLANTIC = {
   name: 'Pharos Atlantic testnet',
@@ -52,6 +54,8 @@ Commands
                                  --from-block <n> --to-block <n> (Sponsored events; add --scan for any sponsor, up to 2,000 blocks),
                                  --proof-state <file>, or <txhash...>; output as a table, --json or --csv
   voucher                        issue a GuardedSponsor voucher (--scheme ecdsa | wots) as payer_data
+  verify-code <address>          compare the code at an address with a Foundry artifact, immutables masked (exit 1 on mismatch):
+                                 --artifact <Name> (contracts/out/<Name>.sol/<Name>.json, default QuotaSponsor) or a .json path
   keygen --out <file>            create a post-quantum (WOTS+) voucher key and print its Merkle root
   explain <revertdata>           decode a sponsor rejection
 
@@ -101,6 +105,7 @@ const OPTIONS = {
   scan: { type: 'boolean' },
   csv: { type: 'boolean' },
   'proof-state': { type: 'string' },
+  artifact: { type: 'string' },
 } as const;
 
 type Opts = { [K in keyof typeof OPTIONS]?: (typeof OPTIONS)[K]['type'] extends 'boolean' ? boolean : string };
@@ -334,7 +339,7 @@ async function cmdSend(c: Ctx): Promise<number> {
     }
     if (why?.verdict === 'declined') {
       c.deps.print(`declined by the sponsor in block ${why.block}: the transaction was still included and the sender paid ${why.fee} wei`);
-      if (why.decision && !why.decision.approved) c.deps.print(`sponsor's rule (checkPayment replayed on block ${why.decisionBlock}): ${decisionText(why.decision)}`);
+      if (why.decision && !why.decision.approved) c.deps.print(`sponsor's rule (${why.decision.source} replayed on block ${why.decisionBlock}): ${decisionText(why.decision)}`);
       return 6;
     }
     if (why?.verdict !== 'app-reverted') {
@@ -388,12 +393,14 @@ async function cmdReport(c: Ctx, args: string[]): Promise<number> {
   }
   const rpc = rpcClient(c.req);
   let reserved: Map<string, bigint> | undefined;
+  // Declines emit no Sponsored event: an event search alone cannot see them (a scan or a hash list can).
+  const eventsOnly = o['from-block'] !== undefined && !o.scan && list.length === 0;
   if (o['from-block'] !== undefined) {
     const found = await findSponsoredTxs(rpc, sponsor, { from: parseInt64(o['from-block'], '--from-block'), to: parseInt64(o['to-block']!, '--to-block'), source: o.scan ? 'scan' : 'events' });
     list.push(...found.hashes);
     reserved = found.reserved;
   }
-  const r = await spendReport(rpc, c.registry, sponsor, list, reserved);
+  const r = await spendReport(rpc, c.registry, sponsor, list, reserved, { declinesVisible: !eventsOnly });
   c.deps.print(renderReport(r, o.csv ? 'csv' : o.json ? 'json' : 'table'));
   return r.totals.mismatches ? 1 : 0;
 }
@@ -421,6 +428,35 @@ async function cmdMonitor(c: Ctx, sponsors: string[]): Promise<number> {
   }
   if (c.o.json) c.deps.print(json(all));
   return code;
+}
+
+async function cmdVerifyCode(c: Ctx, target: string | undefined): Promise<number> {
+  if (!target) throw new UsageError('verify-code needs an address');
+  const addr = address(target, 'address');
+  const name = c.o.artifact ?? 'QuotaSponsor';
+  let artifact: FoundryArtifact;
+  if (/\.json$/i.test(name)) {
+    if (!existsSync(name)) throw new UsageError(`artifact not found: ${name}`);
+    artifact = JSON.parse(readFileSync(name, 'utf8')) as FoundryArtifact;
+  } else {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new UsageError(`--artifact: not a contract name: ${name}`);
+    artifact = loadArtifact(name, fileURLToPath(new URL('../contracts/out', import.meta.url)));
+  }
+  const code = (await c.req('eth_getCode', [addr, 'latest'])) as string;
+  const r = verifyCode(code || '0x', artifact);
+  if (c.o.json) c.deps.print(json({ address: addr, artifact: name, ...r }));
+  else {
+    const row = (k: string, v: string) => c.deps.print(`${k.padEnd(18)} ${v}`);
+    row('address', addr);
+    row('artifact', name);
+    row('match', r.match ? 'yes' : 'no');
+    row('size', `${r.size} bytes${r.size === r.expectedSize ? '' : ` (artifact ${r.expectedSize} bytes)`}`);
+    row('code hash', r.codeHash);
+    row('masked hash', `${r.maskedHash} (${r.immutableBytes} immutable bytes zeroed)`);
+    for (const im of r.immutables) row(`immutable ${im.id}`, `${im.value}${im.consistent ? '' : ' (its references differ)'}`);
+    if (r.firstDiff !== null) row('first difference', r.size === 0 ? 'no code at this address' : `byte ${r.firstDiff}`);
+  }
+  return r.match ? 0 : 1;
 }
 
 interface SeedFile {
@@ -550,6 +586,8 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
         return await cmdMonitor(c, positionals);
       case 'report':
         return await cmdReport(c, positionals);
+      case 'verify-code':
+        return await cmdVerifyCode(c, positionals[0]);
       case 'keygen':
         return cmdKeygen(c);
       case 'voucher':
