@@ -63,7 +63,9 @@ nav .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 .icon-btn { background: none; border: 1px solid var(--line); color: var(--fg-2); width: 34px; height: 34px; border-radius: 9px; cursor: pointer; display: grid; place-items: center; }
 .icon-btn:hover { color: var(--fg); border-color: var(--line-2); }
-@media (max-width: 760px) { .links { display: none; } .net .lbl { display: none; } }
+@media (max-width: 1020px) { .net .lbl, .kbd-btn .lbl2 { display: none; } }
+@media (max-width: 760px) { .links { display: none; } }
+@media (max-width: 380px) { nav .wrap { gap: 10px; } .kbd-btn { display: none; } }
 
 /* hero */
 .hero { position: relative; padding: 96px 0 72px; overflow: hidden; }
@@ -270,7 +272,6 @@ html.js [data-reveal].in { opacity: 1; transform: none; }
 .kbd-btn { display: inline-flex; align-items: center; gap: 8px; background: none; border: 1px solid var(--line); color: var(--fg-3); height: 34px; padding: 0 10px; border-radius: 9px; cursor: pointer; font: 12px var(--sans); }
 .kbd-btn:hover { color: var(--fg); border-color: var(--line-2); }
 kbd { font: 600 10.5px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; color: var(--fg-2); background: var(--panel); }
-@media (max-width: 760px) { .kbd-btn .lbl2 { display: none; } }
 .cmdk-bg { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: none; align-items: flex-start; justify-content: center; padding: 14vh 16px 16px; }
 .cmdk-bg.on { display: flex; animation: fadeIn .15s both; }
 .cmdk { width: 100%; max-width: 600px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.6); overflow: hidden; animation: pop .2s cubic-bezier(.2,.8,.2,1) both; }
@@ -492,7 +493,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
           <radialGradient id="haloG"><stop offset="0" class="hs1"/><stop offset="1" class="hs2"/></radialGradient>
           <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" class="dotp"/></pattern>
         </defs>
-                <path id="beam" class="beam" d="M265 181 L 595 111 A 337 337 0 0 1 595 251 Z"/>
+                <path id="sceneBeam" class="beam" d="M265 181 L 595 111 A 337 337 0 0 1 595 251 Z"/>
         <g id="routes" fill="none"></g>
         <g class="lanes">
           <path d="M66 70 Q 170 70 207 166"/><path d="M66 160 Q 170 160 197 190"/><path d="M66 250 Q 170 250 197 220"/><path d="M66 340 Q 170 340 207 244"/>
@@ -725,8 +726,9 @@ const call = (to, data, block = 'latest') => rpc('eth_call', [{ to, data }, bloc
 const S = { // selectors (keccak of the signature, first 4 bytes)
   locked: '0x59355736', withdrawal: '0x14bf9d2b', maxGasPrice: '0xf96f3820', owner: '0x8da5cb5b', paused: '0x5c975abb', limits: '0x860aefcf',
   allowlisted: '0x03f45d41', budgets: '0x147e7e66', poolUsed: '0x6b09a5d3', poolStart: '0x7caf5865', voucherSigner: '0x88f4c137', pqRoot: '0x229de4cf', blocked: '0xe5962195',
-  remainingBudget: '0x41c354d9',
+  remainingBudget: '0x41c354d9', quotas: '0xc33342e9', feeCap: '0x2728bf2c',
 };
+const LOCKED = '0xd4665e3049283582ba6f9eba07a5b3e12dab49e02da99e8927a47af5d134bea5'; // the registry's event for a deposit
 const SPONSORED = '0x8da1bc9cbc3a5d4c389cc4c9efdc6239dcb9e850cf23c70c29f1f6732f4f1d42';
 
 /* ---------- network pill ---------- */
@@ -1124,7 +1126,7 @@ function scene() {
     nOk++; $('sOk').textContent = nOk;
   }
   // the lighthouse beam sweeps the scene
-  const beamEl = $('beam'); let deg = -40;
+  const beamEl = $('sceneBeam'); let deg = -40;
   const spin = () => { if (on) { deg = (deg + 0.35) % 360; beamEl.setAttribute('transform', `rotate(${deg} 265 181)`); } requestAnimationFrame(spin); };
   if (REDUCE) { beamEl.setAttribute('transform', 'rotate(-20 265 181)'); return; }
   requestAnimationFrame(spin);
@@ -1143,35 +1145,47 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ---------- console ---------- */
-function assess({ locked, pending, lockedThen, seconds, txCount }) {
+function assess({ locked, pending, lockedThen, seconds, txCount, deposits }) {
   // same rules as src/monitor.ts assess(): warn under 24 h, critical under 2 h or under 10 txs of runway
   const reasons = []; let status = 'ok';
   const flag = (s, why) => { if (s === 'critical' || status === 'critical') status = 'critical'; else if (s === 'warn') status = 'warn'; reasons.push(why); };
   if (locked === 0n) flag('critical', 'Vault is empty: no sponsored tx can be admitted.');
   if (pending !== 0n) flag('critical', `Withdrawal of ${fmtWei(pending)} PROS pending: sponsorship is halted until it is claimed.`);
+  // a deposit hides part of the spend: no runway is shown, but one too short even at the visible burn still alerts
+  const unsure = lockedThen === null ? 'The earlier vault balance could not be read, so the runway is unknown.'
+    : lockedThen < locked || (deposits ?? 0) > 0 ? 'A deposit landed in the window, so runway cannot be measured from the balance.'
+    : deposits === null ? 'Deposits in the window could not be read, so the runway is unknown.' : null;
+  if (unsure) reasons.push(unsure);
+  const most = unsure ? 'at most ' : '';
   let burnPerHour = null, runwayHours = null, runwayTxs = null, burned = null;
-  if (lockedThen < locked) reasons.push('A deposit landed in the window, so runway cannot be measured from the balance.');
-  else if (seconds > 0) {
+  if (lockedThen !== null && lockedThen >= locked && seconds > 0) {
     burned = lockedThen - locked; burnPerHour = (burned * 3600n) / BigInt(seconds);
-    if (burned === 0n) reasons.push('No spend in the window.');
+    if (burned === 0n) { if (!unsure) reasons.push('No spend in the window.'); }
     else if (burnPerHour > 0n) {
       runwayHours = Number((locked * 1000n) / burnPerHour) / 1000;
-      if (runwayHours < 2) flag('critical', `Runway ${runwayHours} h is under 2 h.`); else if (runwayHours < 24) flag('warn', `Runway ${runwayHours} h is under 24 h.`);
+      if (runwayHours < 2) flag('critical', `Runway ${most}${runwayHours} h is under 2 h.`); else if (runwayHours < 24) flag('warn', `Runway ${most}${runwayHours} h is under 24 h.`);
     }
-    if (txCount && burned > 0n) { const avg = burned / BigInt(txCount); if (avg > 0n) { runwayTxs = locked / avg; if (runwayTxs < 10n) flag('critical', `Only ~${runwayTxs} sponsored txs left.`); } }
+    if (txCount && burned > 0n) { const avg = burned / BigInt(txCount); if (avg > 0n) { runwayTxs = locked / avg; if (runwayTxs < 10n) flag('critical', `Only ${most || '~'}${runwayTxs} sponsored txs left.`); } }
   }
-  return { status, reasons, burnPerHour, runwayHours, runwayTxs, burned };
+  if (unsure) burnPerHour = runwayHours = runwayTxs = burned = null;
+  return { status, reasons, burnPerHour, runwayHours, runwayTxs, burned, unsure: !!unsure };
 }
 
-// Sponsored events come from GuardedSponsor only. For any other sponsor an empty log says nothing about the
-// number of calls, so it is reported as not counted, with the reason, instead of as 0.
-function sponsoredCount(logs, isGuard, burned) {
-  if (!isGuard) return { n: null, note: 'not counted: this sponsor emits no Sponsored events' };
+// Sponsored events come from GuardedSponsor and QuotaSponsor. For any other sponsor an empty log says nothing
+// about the number of calls, so it is reported as not counted, with the reason, instead of as 0.
+function sponsoredCount(logs, emits, burned) {
+  if (!emits) return { n: null, note: 'not counted: this sponsor emits no Sponsored events' };
   if (!Array.isArray(logs)) return { n: null, note: 'not counted: the event log could not be read' };
   if (logs.length === 0 && burned !== null && burned > 0n) return { n: 0, note: 'the vault fell with no sponsored call: not spent on sponsorship' };
   return { n: logs.length, note: null };
 }
 /* end sponsoredCount */
+
+// quotas(address) of a QuotaSponsor: exactly three words (calls left, wei left, number of grants)
+function decodeQuota(d) {
+  return typeof d === 'string' && d.length === 2 + 64 * 3 ? { calls: word(d, 0), wei: word(d, 1), version: word(d, 2) } : null;
+}
+/* end decodeQuota */
 
 async function inspect(sponsor, accounts) {
   const reg = cfg.registry;
@@ -1181,34 +1195,37 @@ async function inspect(sponsor, accounts) {
   const code = await rpc('eth_getCode', [sponsor, 'latest']);
   if (!code || code === '0x') throw new Error('No contract at ' + sponsor + ' on this chain.');
   const safe = (p) => p.then((v) => v, () => null);
-  const [lockedR, thenR, pendR, pR, tTo, tFrom, logs, lim, own, pau, vs, pq, pUsed, pStart] = await Promise.all([
-    call(reg, S.locked + pad(sponsor), hex(tip)), safe(call(reg, S.locked + pad(sponsor), hex(from))), safe(call(reg, S.withdrawal + pad(sponsor), hex(tip))),
+  const [lockedR, thenR, pendR, pR, tTo, tFrom, logs, lim, own, pau, vs, pq, pUsed, pStart, q0, cap, dep] = await Promise.all([
+    call(reg, S.locked + pad(sponsor), hex(tip)), safe(call(reg, S.locked + pad(sponsor), hex(from))), call(reg, S.withdrawal + pad(sponsor), hex(tip)),
     safe(call(reg, S.maxGasPrice + pad(sponsor))), rpc('eth_getBlockByNumber', [hex(tip), false]), rpc('eth_getBlockByNumber', [hex(from), false]),
     safe(rpc('eth_getLogs', [{ address: sponsor, topics: [SPONSORED], fromBlock: hex(from + 1n), toBlock: hex(tip) }])),
     safe(call(sponsor, S.limits)), safe(call(sponsor, S.owner)), safe(call(sponsor, S.paused)), safe(call(sponsor, S.voucherSigner)), safe(call(sponsor, S.pqRoot)),
     safe(call(sponsor, S.poolUsed)), safe(call(sponsor, S.poolStart)),
+    safe(call(sponsor, S.quotas + pad(ZERO))), safe(call(sponsor, S.feeCap)),
+    safe(rpc('eth_getLogs', [{ address: reg, topics: [LOCKED, '0x' + pad(sponsor)], fromBlock: hex(from + 1n), toBlock: hex(tip) }])),
   ]);
   const w0 = (d) => (d && d !== '0x' ? word(d, 0) : 0n);
-  const locked = w0(lockedR), lockedThen = thenR ? w0(thenR) : locked, pending = pendR ? w0(pendR) : 0n;
+  const locked = w0(lockedR), lockedThen = thenR === null ? null : w0(thenR), pending = w0(pendR);
   const now = BigInt(tTo.timestamp), seconds = Number(now - BigInt(tFrom.timestamp));
   const guard = lim && lim.length >= 2 + 64 * 7 ? {
     maxFee: word(lim, 0), maxTip: word(lim, 1), period: word(lim, 2), maxCalls: word(lim, 3), maxWei: word(lim, 4), cooldown: word(lim, 5), pool: word(lim, 6),
     owner: own ? '0x' + own.slice(26) : null, paused: pau ? word(pau, 0) === 1n : null, voucherSigner: vs ? '0x' + vs.slice(26) : null,
     pq: pq ? pq !== '0x' + '0'.repeat(64) : null, poolUsed: pUsed ? word(pUsed, 0) : 0n, poolStart: pStart ? word(pStart, 0) : 0n,
   } : null;
-  const count = sponsoredCount(logs, !!guard, lockedThen <= locked ? null : lockedThen - locked);
+  const quota = !guard && decodeQuota(q0) && cap && cap.length === 66 ? { maxFee: word(cap, 0), owner: own ? '0x' + own.slice(26) : null, paused: pau ? word(pau, 0) === 1n : null } : null;
+  const count = sponsoredCount(logs, !!guard || !!quota, lockedThen === null || lockedThen <= locked ? null : lockedThen - locked);
   const txCount = count.n ?? undefined;
   const acct = await Promise.all(accounts.map(async ([name, a]) => {
-    const [bal, al, bl, bu, rb] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null,
+    const [bal, al, bl, bu, rb, qu] = await Promise.all([rpc('eth_getBalance', [a, 'latest']), guard ? safe(call(sponsor, S.allowlisted + pad(a))) : null, guard ? safe(call(sponsor, S.blocked + pad(a))) : null, guard ? safe(call(sponsor, S.budgets + pad(a))) : null,
       // a plain sponsor (such as the challenge's) may still expose a per-sender budget getter
-      guard ? null : safe(call(sponsor, S.remainingBudget + pad(a)))]);
+      guard || quota ? null : safe(call(sponsor, S.remainingBudget + pad(a))), quota ? safe(call(sponsor, S.quotas + pad(a))) : null]);
     const b = bu ? { start: word(bu, 0), calls: word(bu, 1), spent: word(bu, 2), last: word(bu, 3) } : null;
     // budgets reset lazily on the next charge: past the period end, the effective usage is zero
     const fresh = b && guard && now >= b.start + guard.period;
     const remaining = rb && rb.length === 66 ? word(rb, 0) : null;
-    return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null, remaining };
+    return { name, a, bal: BigInt(bal), allow: al ? word(al, 0) === 1n : null, blocked: bl ? word(bl, 0) === 1n : null, calls: b ? (fresh ? 0n : b.calls) : null, spent: b ? (fresh ? 0n : b.spent) : null, remaining, quota: decodeQuota(qu) };
   }));
-  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, count, seconds, now, guard, acct, health: assess({ locked, pending, lockedThen, seconds, txCount }) };
+  return { sponsor, tip, from, locked, pending, P: pR ? w0(pR) : null, txCount, count, seconds, now, guard, quota, acct, health: assess({ locked, pending, lockedThen, seconds, txCount, deposits: Array.isArray(dep) ? dep.length : null }) };
 }
 
 const meter = (used, cap) => {
@@ -1219,15 +1236,15 @@ const meter = (used, cap) => {
 const statusPill = { ok: '<span class="pill ok">● healthy</span>', warn: '<span class="pill warn">● warning</span>', critical: '<span class="pill bad">● critical</span>' };
 
 function renderConsole(r, quiet = false) {
-  const g = r.guard, h = r.health;
+  const g = r.guard, q = r.quota, h = r.health;
   const poolUsed = g && r.now >= g.poolStart + g.period ? 0n : g?.poolUsed ?? 0n;
-  const pBad = r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : g && r.P !== null && r.P < g.maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
+  const pBad = r.P === 0n ? '<span class="pill bad">P = 0: nothing admitted</span>' : (g || q) && r.P !== null && r.P < (g || q).maxFee ? '<span class="pill warn">below fee cap</span>' : '<span class="pill ok">set</span>';
   let html = '<div class="cards">';
   html += `<div class="card c4"><h4>Vault <span>${statusPill[h.status]}</span></h4><div class="big">${fmtWei(r.locked)}<small>PROS locked</small></div>
     <dl class="kv"><dt>Max gas price (P)</dt><dd>${r.P === null ? '–' : gwei(r.P)} ${pBad}</dd><dt>Pending withdrawal</dt><dd>${r.pending ? fmtWei(r.pending) + ' PROS' : 'none'}</dd>
     <dt>Sponsor</dt><dd>${esc(short(r.sponsor))}${copyBtn(r.sponsor)} <a href="${esc(cfg.explorer)}/address/${esc(r.sponsor)}" target="_blank" rel="noopener">↗</a></dd></dl></div>`;
   html += `<div class="card c4"><h4>Runway <span class="mono">last ${num(r.tip - r.from)} blocks</span></h4>
-    <div class="big">${h.runwayHours !== null ? (h.runwayHours > 999 ? '999+' : h.runwayHours.toFixed(1)) + '<small>hours</small>' : '—<small>no spend</small>'}</div>
+    <div class="big">${h.runwayHours !== null ? (h.runwayHours > 999 ? '999+' : h.runwayHours.toFixed(1)) + '<small>hours</small>' : `—<small>${h.unsure ? 'unknown' : 'no spend'}</small>`}</div>
     <dl class="kv"><dt>Burn per hour</dt><dd>${h.burnPerHour !== null ? fmtWei(h.burnPerHour, 6) + ' PROS' : '–'}</dd><dt>Sponsored calls</dt><dd>${r.count.n ?? '–'}</dd><dt>Runway in calls</dt><dd>${h.runwayTxs !== null ? num(h.runwayTxs) : '–'}</dd></dl>
     ${h.reasons.length || r.count.note ? `<ul class="reasons">${[...h.reasons, ...(r.count.note ? [r.count.note[0].toUpperCase() + r.count.note.slice(1) + '.'] : [])].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`;
   if (g) {
@@ -1236,17 +1253,22 @@ function renderConsole(r, quiet = false) {
       <dl class="kv"><dt>Period</dt><dd>${dur(g.period)}</dd><dt>Per sender</dt><dd>${num(g.maxCalls)} calls · ${fmtWei(g.maxWei)} PROS</dd><dt>Fee cap / tip cap</dt><dd>${gwei(g.maxFee)} / ${gwei(g.maxTip)}</dd>
       <dt>Cooldown</dt><dd>${g.cooldown ? num(g.cooldown) + ' blocks' : 'none'}</dd><dt>Owner</dt><dd>${g.owner === ZERO ? '<span class="pill info">PQ only</span>' : esc(short(g.owner)) + copyBtn(g.owner)}</dd>
       <dt>Vouchers</dt><dd>${[g.voucherSigner && g.voucherSigner !== ZERO ? 'ECDSA' : null, g.pq ? 'WOTS+ (PQ)' : null].filter(Boolean).join(' · ') || 'off'}</dd></dl></div>`;
+  } else if (q) {
+    html += `<div class="card c4"><h4>Policy <span>${q.paused ? '<span class="pill bad">paused</span>' : '<span class="pill ok">active</span>'}</span></h4>
+      <div class="big" style="font-size:20px">QuotaSponsor</div>
+      <dl class="kv"><dt>Quota</dt><dd>per sender, no shared pool</dd><dt>Charged per call</dt><dd>gas limit × max fee</dd><dt>Fee cap</dt><dd>${gwei(q.maxFee)}</dd><dt>Owner</dt><dd>${esc(short(q.owner))}${copyBtn(q.owner)}</dd></dl></div>`;
   } else {
-    html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Not a GuardedSponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This sponsor has no <code>limits()</code> getter, so its rules can't be read; a <code>remainingBudgetWei</code> getter, if present, fills the accounts table. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
+    html += `<div class="card c4"><h4>Policy</h4><div class="big" style="font-size:20px">Another sponsor</div><p class="sub" style="font-size:13px;margin-top:10px">This is not a GuardedSponsor or a QuotaSponsor, so its rules can't be read; a <code>remainingBudgetWei</code> getter, if present, fills the accounts table. Vault and runway still apply, and preflight still asks its <code>willPay</code> directly.</p></div>`;
   }
   if (r.acct.length) {
-    html += `<div class="card c12"><h4>Accounts <span class="mono">quota this period</span></h4><div class="scroll-x"><table class="tbl"><thead><tr><th>Role</th><th>Address</th><th>Status</th><th style="min-width:160px">Calls</th><th style="min-width:180px">${g ? 'Spent (worst case)' : 'Remaining budget'}</th><th>Own balance</th></tr></thead><tbody>`;
+    html += `<div class="card c12"><h4>Accounts <span class="mono">${q ? 'quota left' : 'quota this period'}</span></h4><div class="scroll-x"><table class="tbl"><thead><tr><th>Role</th><th>Address</th><th>Status</th><th style="min-width:160px">Calls</th><th style="min-width:180px">${g ? 'Spent (worst case)' : q ? 'Budget left' : 'Remaining budget'}</th><th>Own balance</th></tr></thead><tbody>`;
     for (const x of r.acct) {
       const st = x.blocked ? '<span class="pill bad">blocked</span>' : x.allow === true ? '<span class="pill ok">allowlisted</span>' : x.allow === false ? '<span class="pill mute">no role</span>'
+        : x.quota ? (x.quota.calls > 0n && x.quota.wei > 0n ? '<span class="pill ok">has quota</span>' : `<span class="pill mute">${x.quota.version > 0n ? 'quota used up' : 'no quota'}</span>`)
         : x.remaining > 0n ? '<span class="pill ok">has budget</span>' : x.remaining === 0n ? '<span class="pill mute">no budget</span>' : '<span class="pill mute">–</span>';
       html += `<tr><td><span class="who ${esc(x.name)}">${esc(x.name)}</span></td><td class="addr">${esc(short(x.a))}${copyBtn(x.a)}</td><td>${st}</td>
-        <td>${x.calls !== null && g ? `<span class="mono">${num(x.calls)} / ${num(g.maxCalls)}</span>${meter(x.calls, g.maxCalls)}` : '–'}</td>
-        <td>${x.spent !== null && g ? `<span class="mono">${fmtWei(x.spent, 6)} / ${fmtWei(g.maxWei)}</span>${meter(x.spent, g.maxWei)}` : x.remaining !== null ? `<span class="mono">${fmtWei(x.remaining, 6)} PROS remaining</span>` : '–'}</td>
+        <td>${x.calls !== null && g ? `<span class="mono">${num(x.calls)} / ${num(g.maxCalls)}</span>${meter(x.calls, g.maxCalls)}` : x.quota ? `<span class="mono">${num(x.quota.calls)} left</span>` : '–'}</td>
+        <td>${x.spent !== null && g ? `<span class="mono">${fmtWei(x.spent, 6)} / ${fmtWei(g.maxWei)}</span>${meter(x.spent, g.maxWei)}` : x.quota ? `<span class="mono">${fmtWei(x.quota.wei, 6)} PROS</span>` : x.remaining !== null ? `<span class="mono">${fmtWei(x.remaining, 6)} PROS remaining</span>` : '–'}</td>
         <td class="mono">${fmtWei(x.bal)} PROS</td></tr>`;
     }
     html += '</tbody></table></div></div>';

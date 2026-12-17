@@ -8,10 +8,10 @@
  * the fee cap. Re-run with --sponsor <addr> to resume: steps already on-chain are skipped, and a quota
  * that was granted once is never granted again.
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { isAddress, type Address, type Hex } from 'viem';
-import { deployQuotaSponsor, type QuotaPlan } from '../src/quota-deploy.ts';
+import { deployQuotaSponsor, sentIn, type QuotaPlan } from '../src/quota-deploy.ts';
 import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
@@ -36,7 +36,15 @@ const addr = (s: string | undefined, what: string) => (s && isAddress(s) ? (s as
 
 const key = process.env.LK_DEPLOYER_KEY as Hex | undefined;
 if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) fail('LK_DEPLOYER_KEY is not set (or malformed); export it in your shell');
-if (!o.sponsor && existsSync(o.out!)) fail(`${o.out} already exists: resume with --sponsor <addr>, or choose another --out`);
+let sent: Hex | undefined;
+if (existsSync(o.out!)) {
+  try {
+    sent = sentIn(JSON.parse(readFileSync(o.out!, 'utf8')));
+  } catch {
+    fail(`${o.out} is not readable JSON; check what was deployed before running this again`);
+  }
+  if (!o.sponsor) fail(`${o.out} already exists: resume with --sponsor <addr>, or choose another --out${sent ? ` (it was waiting for transaction ${sent}; if that was the deployment, its receipt has the sponsor address)` : ''}`);
+}
 const maxGas = whole(o['max-gas']!, '--max-gas');
 const feeCap = whole(o['fee-cap']!, '--fee-cap');
 const quotas = (o.quota ?? fail('--quota is required, e.g. --quota 0xA...:8,0xB...:4')).split(',').map((q) => {
@@ -61,7 +69,7 @@ try {
     httpRequest(env.LK_RPC ?? 'https://atlantic.dplabs-internal.com', { timeoutMs: 30_000, limit: parseRateLimit(env.LK_RPC_LIMIT ?? '450/300') }),
     key!,
     plan,
-    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689'), onProgress: (p) => save({ ...p, complete: false }) },
+    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689'), onProgress: (p) => save({ ...p, complete: false }), sent },
   );
   save({ ...r, complete: true });
   console.log(`QuotaSponsor ${r.sponsor} (owner ${r.owner}); details in ${o.out}`);

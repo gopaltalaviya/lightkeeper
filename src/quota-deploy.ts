@@ -32,13 +32,21 @@ export interface QuotaResult {
   sponsor: Address;
   owner: Address;
   steps: { step: string; tx?: Hex; skipped?: true }[];
+  /** Only while a step is under way: the transaction that was sent and has no receipt yet. */
+  sent?: { step: string; tx: Hex };
+}
+
+/** The transaction a saved, interrupted run was still waiting for; undefined when there is none. */
+export function sentIn(saved: unknown): Hex | undefined {
+  const tx = (saved as Partial<QuotaResult> | null)?.sent?.tx;
+  return typeof tx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(tx) ? tx : undefined;
 }
 
 export async function deployQuotaSponsor(
   req: RawRequest,
   key: Hex,
   plan: QuotaPlan,
-  opts: { root?: string; log?: (s: string) => void; expectedChainId?: bigint; onProgress?: (p: Partial<QuotaResult>) => void } = {},
+  opts: { root?: string; log?: (s: string) => void; expectedChainId?: bigint; onProgress?: (p: Partial<QuotaResult>) => void; /** From `sentIn`, when resuming. */ sent?: Hex } = {},
 ): Promise<QuotaResult> {
   const log = opts.log ?? (() => {});
   // A lost send response is retried by the transport; if the node has these exact bytes, it succeeded.
@@ -76,10 +84,24 @@ export async function deployQuotaSponsor(
   const appCode = await pub.getCode({ address: plan.app });
   if (!appCode || appCode === '0x') throw new Error(`no contract at ${plan.app} (the app)`);
 
+  // A transaction of an earlier run that is sent but not mined yet is invisible to the state checks below,
+  // so this run would send it again: a second sponsor, or a second funding.
+  // The recorded hash is checked first: it does not depend on the node counting its pending transactions.
+  if (opts.sent && !(await req('eth_getTransactionReceipt', [opts.sent]))) {
+    throw new Error(`transaction ${opts.sent} of the interrupted run is unconfirmed; check it on the explorer and run this again once it is mined`);
+  }
+  const [mined, pending] = await Promise.all([
+    pub.getTransactionCount({ address: account.address, blockTag: 'latest' }),
+    pub.getTransactionCount({ address: account.address, blockTag: 'pending' }),
+  ]);
+  if (pending > mined) throw new Error(`the deployer ${account.address} has ${pending - mined} unconfirmed transaction(s); wait until they are mined, then run this again`);
+
   const steps: QuotaResult['steps'] = [];
   let sponsor = plan.sponsor;
   const progress = () => opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps] });
   const wait = async (step: string, hash: Hex) => {
+    log(`${step}: sent ${hash}`);
+    opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], sent: { step, tx: hash } }); // recorded even if the wait below fails
     const rc = await pub.waitForTransactionReceipt({ hash });
     if (rc.status !== 'success') throw new Error(`${step}: tx ${hash} reverted`);
     steps.push({ step, tx: hash });

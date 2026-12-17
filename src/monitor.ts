@@ -2,16 +2,18 @@
  * Sponsor pool monitor: how long a sponsor's SponsorRegistry vault will last at the current burn rate.
  *
  * The burn rate is the vault's locked-balance drop over a window of blocks. A deposit inside the window
- * hides the real spend, so in that case the runway is reported as unknown instead of guessed. For a
- * GuardedSponsor, `Sponsored` events give the transaction count and so a per-transaction runway.
+ * (the registry's `Locked` event) hides the real spend, so in that case the runway is reported as unknown
+ * instead of guessed. For a GuardedSponsor or a QuotaSponsor, `Sponsored` events give the transaction count and so a per-transaction runway.
  * A pending withdrawal halts all sponsorship (the spec requires withdraw_pending_amount = 0).
  * `withdrawalOf` answers (amount, readyBlock) on Atlantic; an older one-word reply still gives the amount.
  */
-import { encodeFunctionData, keccak256, toHex, type Address } from 'viem';
+import { encodeFunctionData, keccak256, pad, toHex, type Address, type Hex } from 'viem';
 import { registryAbi } from './abi.ts';
 import { lockedAt, type RpcClient } from './attribute.ts';
 
 export const SPONSORED_TOPIC = keccak256(toHex('Sponsored(address,address,bytes4,uint8,uint256)'));
+/** What the registry logs when a vault is funded (`lock` and `lockFor`); the vault's owner is the indexed topic. */
+export const LOCKED_TOPIC = keccak256(toHex('Locked(address,uint256,uint256)'));
 
 export type Health = 'ok' | 'warn' | 'critical';
 
@@ -32,6 +34,8 @@ export interface AssessInput extends Thresholds {
   lockedThen: bigint;
   seconds: number;
   txCount?: number;
+  /** Deposits seen in the window; null when they could not be read. */
+  deposits?: number | null;
 }
 
 export interface Assessment {
@@ -62,31 +66,42 @@ export function assess(i: AssessInput): Assessment {
     flag('critical', `exit pending: ${i.pending} wei, claimable from block ${i.readyBlock ?? 'unknown'}; sponsorship is halted until the withdrawal is claimed`);
   }
 
+  // A deposit in the window hides part of the spend: the visible burn is then only a lower bound, so the
+  // runway is not reported, but a runway that is too short even at that burn still raises the alert.
+  const unsure =
+    i.lockedThen < i.locked || (i.deposits ?? 0) > 0
+      ? 'a deposit landed in the window, so the burn rate cannot be isolated from the balance; runway unknown'
+      : i.deposits === null
+        ? 'deposits in the window could not be read, so the burn rate is not certain; runway unknown'
+        : null;
+  if (unsure) reasons.push(unsure);
+  const most = unsure ? 'at most ' : '';
+
   let burned: bigint | null = null;
   let burnPerHour: bigint | null = null;
   let runwayHours: number | null = null;
   let avgFee: bigint | null = null;
   let runwayTxs: bigint | null = null;
 
-  if (i.lockedThen < i.locked) {
-    reasons.push('a deposit landed in the window, so the burn rate cannot be isolated from the balance; runway unknown');
-  } else if (i.seconds > 0) {
+  if (i.lockedThen >= i.locked && i.seconds > 0) {
     burned = i.lockedThen - i.locked;
     burnPerHour = (burned * 3600n) / BigInt(i.seconds);
-    if (burned === 0n) reasons.push('no spend in the window');
-    else if (burnPerHour > 0n) {
+    if (burned === 0n) {
+      if (!unsure) reasons.push('no spend in the window');
+    } else if (burnPerHour > 0n) {
       runwayHours = Number((i.locked * 1000n) / burnPerHour) / 1000;
-      if (runwayHours < criticalHours) flag('critical', `runway ${runwayHours} h is under ${criticalHours} h`);
-      else if (runwayHours < warnHours) flag('warn', `runway ${runwayHours} h is under ${warnHours} h`);
+      if (runwayHours < criticalHours) flag('critical', `runway ${most}${runwayHours} h is under ${criticalHours} h`);
+      else if (runwayHours < warnHours) flag('warn', `runway ${most}${runwayHours} h is under ${warnHours} h`);
     }
     if (i.txCount && burned > 0n) {
       avgFee = burned / BigInt(i.txCount);
       if (avgFee > 0n) {
         runwayTxs = i.locked / avgFee;
-        if (runwayTxs < BigInt(minTxs)) flag('critical', `only ~${runwayTxs} sponsored txs left (minimum ${minTxs})`);
+        if (runwayTxs < BigInt(minTxs)) flag('critical', `only ${unsure ? most : '~'}${runwayTxs} sponsored txs left (minimum ${minTxs})`);
       }
     }
   }
+  if (unsure) burned = burnPerHour = runwayHours = avgFee = runwayTxs = null;
   return { status, reasons, burned, burnPerHour, runwayHours, avgFee, runwayTxs };
 }
 
@@ -115,14 +130,14 @@ export function decodeWithdrawal(raw: string): { amount: bigint; readyBlock: big
 /** Max block span per eth_getLogs request accepted by the Pharos Atlantic RPC. */
 export const LOG_RANGE = 1000n;
 
-/** Counts `Sponsored` events in [from, to], in RPC-sized chunks. Null if any chunk fails (never partial). */
-async function countSponsored(rpc: RpcClient, sponsor: Address, from: bigint, to: bigint): Promise<number | null> {
+/** Counts matching events in [from, to], in RPC-sized chunks. Null if any chunk fails (never partial). */
+async function countLogs(rpc: RpcClient, address: Address, topics: Hex[], from: bigint, to: bigint): Promise<number | null> {
   const hex = (n: bigint) => `0x${n.toString(16)}`;
   let n = 0;
   for (let a = from; a <= to; a += LOG_RANGE) {
     const b = a + LOG_RANGE - 1n < to ? a + LOG_RANGE - 1n : to;
     try {
-      const logs = (await rpc.request({ method: 'eth_getLogs', params: [{ address: sponsor, topics: [SPONSORED_TOPIC], fromBlock: hex(a), toBlock: hex(b) }] })) as unknown[];
+      const logs = (await rpc.request({ method: 'eth_getLogs', params: [{ address, topics, fromBlock: hex(a), toBlock: hex(b) }] })) as unknown[];
       n += logs.length;
     } catch {
       return null;
@@ -142,13 +157,14 @@ export async function checkSponsor(
   const span = BigInt(opts.windowBlocks ?? 600);
   const fromBlock = toBlock > span ? toBlock - span : 0n;
   const pendingCall = encodeFunctionData({ abi: registryAbi, functionName: 'withdrawalOf', args: [sponsor] });
-  const [locked, lockedThen, pendingRaw, tTo, tFrom, logs] = await Promise.all([
+  const [locked, lockedThen, pendingRaw, tTo, tFrom, logs, deposits] = await Promise.all([
     lockedAt(rpc, registry, sponsor, toBlock),
     lockedAt(rpc, registry, sponsor, fromBlock),
     rpc.request({ method: 'eth_call', params: [{ to: registry, data: pendingCall }, hex(toBlock)] }),
     rpc.request({ method: 'eth_getBlockByNumber', params: [hex(toBlock), false] }),
     rpc.request({ method: 'eth_getBlockByNumber', params: [hex(fromBlock), false] }),
-    countSponsored(rpc, sponsor, fromBlock + 1n, toBlock),
+    countLogs(rpc, sponsor, [SPONSORED_TOPIC], fromBlock + 1n, toBlock),
+    countLogs(rpc, registry, [LOCKED_TOPIC, pad(sponsor)], fromBlock + 1n, toBlock),
   ]);
   const w = decodeWithdrawal(pendingRaw as string);
   const pending = w.amount;
@@ -163,6 +179,6 @@ export async function checkSponsor(
     pending,
     readyBlock,
     txCount,
-    ...assess({ locked, pending, readyBlock, lockedThen, seconds, txCount, ...opts }),
+    ...assess({ locked, pending, readyBlock, lockedThen, seconds, txCount, deposits, ...opts }),
   };
 }

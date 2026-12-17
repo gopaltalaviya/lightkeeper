@@ -3,8 +3,9 @@
  * script looks up exists, accessible names and focus, and text contrast that meets WCAG AA in both themes.
  */
 import { readFileSync } from 'node:fs';
-import { toFunctionSelector } from 'viem';
+import { keccak256, toFunctionSelector, toHex } from 'viem';
 import { describe, expect, it } from 'vitest';
+import { assess } from '../src/monitor.ts';
 
 const html = readFileSync('web/index.html', 'utf8');
 const script = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
@@ -33,7 +34,7 @@ describe('console page', () => {
       locked: 'lockedBalanceOf(address)', withdrawal: 'withdrawalOf(address)', maxGasPrice: 'maxGasPriceOf(address)',
       owner: 'owner()', paused: 'paused()', limits: 'limits()', allowlisted: 'allowlisted(address)', budgets: 'budgets(address)',
       poolUsed: 'poolWeiUsed()', poolStart: 'poolPeriodStart()', voucherSigner: 'voucherSigner()', pqRoot: 'pqRoot()', blocked: 'blocked(address)',
-      remainingBudget: 'remainingBudgetWei(address)',
+      remainingBudget: 'remainingBudgetWei(address)', quotas: 'quotas(address)', feeCap: 'maxFeePerGas()',
     };
     expect(Object.keys(S).sort()).toEqual(Object.keys(signatures).sort());
     for (const [k, sig] of Object.entries(signatures)) expect(S[k], k).toBe(toFunctionSelector(sig));
@@ -81,8 +82,51 @@ describe('console page', () => {
     expect(sponsoredCount(null, true, 10n)).toEqual({ n: null, note: 'not counted: the event log could not be read' });
     expect(sponsoredCount([], true, 0n)).toEqual({ n: 0, note: null });
     expect(sponsoredCount([], true, 10n)).toEqual({ n: 0, note: 'the vault fell with no sponsored call: not spent on sponsorship' });
-    expect(script).toMatch(/sponsoredCount\(logs, !!guard, /);
+    expect(script).toMatch(/sponsoredCount\(logs, !!guard \|\| !!quota, /); // both sponsors emit the event
     expect(script).not.toMatch(/Sponsored calls<\/dt><dd>\$\{r\.txCount \?\? '–'\}/);
+  });
+
+  it('decodes QuotaSponsor quotas, and takes no other reply for one', () => {
+    const fn = script.slice(script.indexOf('function decodeQuota('), script.indexOf('/* end decodeQuota */'));
+    const word = (d: string, i: number) => BigInt('0x' + d.slice(2 + 64 * i, 66 + 64 * i));
+    const decodeQuota = new Function('word', `${fn}; return decodeQuota;`)(word) as (d: unknown) => { calls: bigint; wei: bigint; version: bigint } | null;
+    const enc = (...v: bigint[]) => '0x' + v.map((n) => n.toString(16).padStart(64, '0')).join('');
+    expect(decodeQuota(enc(4n, 3716000000000000n, 1n))).toEqual({ calls: 4n, wei: 3716000000000000n, version: 1n }); // A on Atlantic after the proof
+    for (const other of [null, '0x', enc(1n), enc(1n, 2n), enc(1n, 2n, 3n, 4n)]) expect(decodeQuota(other)).toBeNull();
+  });
+
+  it('the console assesses a vault by the same rules as lk monitor, deposits included', () => {
+    const fn = script.slice(script.indexOf('function assess('), script.indexOf('// Sponsored events come from'));
+    const web = new Function('fmtWei', `${fn}; return assess;`)(String) as (i: object) => { status: string; runwayHours: number | null; runwayTxs: bigint | null; burnPerHour: bigint | null };
+    const E = 10n ** 18n;
+    const cases = [
+      { locked: 10n * E, lockedThen: 11n * E }, { locked: 98n * E, lockedThen: 100n * E, deposits: 1, txCount: 100 }, { locked: E, lockedThen: 2n * E, deposits: 1 },
+      { locked: 98n * E, lockedThen: 100n * E, deposits: null }, { locked: 10n * E, lockedThen: 5n * E }, { locked: 10n * E, lockedThen: 10n * E, deposits: 0 },
+      { locked: 0n, lockedThen: 0n }, { locked: 10n * E, lockedThen: 11n * E, pending: 1n }, { locked: 5n, lockedThen: 6n, txCount: 1, deposits: 1 },
+    ].map((c) => ({ pending: 0n, seconds: 3600, ...c }));
+    for (const c of cases) {
+      const a = assess(c), b = web(c);
+      expect([b.status, b.runwayHours, b.runwayTxs, b.burnPerHour], String(Object.values(c))).toEqual([a.status, a.runwayHours, a.runwayTxs, a.burnPerHour]);
+    }
+    expect(script).toContain(`'${keccak256(toHex('Locked(address,uint256,uint256)'))}'`);
+  });
+
+  it('a vault read that fails is never shown as no spend or no exit', () => {
+    const fn = script.slice(script.indexOf('function assess('), script.indexOf('// Sponsored events come from'));
+    const web = new Function('fmtWei', `${fn}; return assess;`)(String) as (i: object) => { runwayHours: number | null; unsure: boolean; reasons: string[] };
+    const r = web({ locked: 10n, lockedThen: null, pending: 0n, seconds: 3600, deposits: 0 });
+    expect([r.runwayHours, r.unsure]).toEqual([null, true]);
+    expect(r.reasons.join(' ')).toMatch(/earlier vault balance could not be read/);
+    expect(r.reasons.join(' ')).not.toMatch(/No spend/);
+    expect(script).not.toMatch(/safe\(call\(reg, S\.withdrawal/); // fails the read, as lk monitor does
+    expect(script).not.toMatch(/thenR \? w0\(thenR\) : locked/);
+  });
+
+  it('every id in the markup is used once, so the hero beam script turns the beam and not the backdrop', () => {
+    const ids = [...html.slice(0, html.indexOf('<script>')).matchAll(/\bid="([A-Za-z][\w-]*)"/g)].map((m) => m[1]);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    const target = /const beamEl = \$\('([\w-]+)'\)/.exec(script)![1];
+    expect(html).toMatch(new RegExp(`<path id="${target}" class="beam"`));
   });
 
   it('loads nothing from another origin (no CDN, fonts or trackers)', () => {

@@ -39,7 +39,7 @@
     "deploy:quota": "tsx scripts/deploy-quota.ts"
   },
   "dependencies": {
-    "viem": "2.58.4"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

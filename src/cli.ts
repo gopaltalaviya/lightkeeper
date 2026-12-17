@@ -407,16 +407,26 @@ async function cmdReport(c: Ctx, args: string[]): Promise<number> {
 
 async function cmdMonitor(c: Ctx, sponsors: string[]): Promise<number> {
   if (!sponsors.length) throw new UsageError('monitor needs at least one sponsor address');
+  // a limit that is not a number would compare false with everything and switch its alert off
+  const limit = (name: 'window' | 'warn-hours' | 'critical-hours' | 'min-txs', re: RegExp, what: string, min = 0, max = Number.MAX_SAFE_INTEGER) => {
+    const v = c.o[name];
+    if (v === undefined) return undefined;
+    const n = Number(v);
+    if (!re.test(v) || n < min || n > max) throw new UsageError(`--${name} must be ${what}, got "${v}"`);
+    return n;
+  };
+  const whole = /^\d+$/, decimal = /^\d+(\.\d+)?$/;
+  const limits = {
+    windowBlocks: limit('window', whole, 'a whole number of blocks, 1 to 200000', 1, 200_000),
+    warnHours: limit('warn-hours', decimal, 'a number of hours'),
+    criticalHours: limit('critical-hours', decimal, 'a number of hours'),
+    minTxs: limit('min-txs', whole, 'a whole number'),
+  };
   const rank: Record<Health, number> = { ok: 0, warn: 1, critical: 2 };
   let code = 0;
   const all = [];
   for (const s of sponsors) {
-    const h = await checkSponsor(rpcClient(c.req), c.registry, address(s, 'sponsor'), {
-      windowBlocks: c.o.window ? Number(c.o.window) : undefined,
-      warnHours: c.o['warn-hours'] ? Number(c.o['warn-hours']) : undefined,
-      criticalHours: c.o['critical-hours'] ? Number(c.o['critical-hours']) : undefined,
-      minTxs: c.o['min-txs'] ? Number(c.o['min-txs']) : undefined,
-    });
+    const h = await checkSponsor(rpcClient(c.req), c.registry, address(s, 'sponsor'), limits);
     code = Math.max(code, rank[h.status]);
     all.push(h);
     if (!c.o.json) {

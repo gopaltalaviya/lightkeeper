@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { encodeAbiParameters, type Address } from 'viem';
-import { assess, checkSponsor, decodeWithdrawal, SPONSORED_TOPIC } from '../src/monitor.ts';
+import { assess, checkSponsor, decodeWithdrawal, LOCKED_TOPIC, SPONSORED_TOPIC } from '../src/monitor.ts';
 import type { RpcClient } from '../src/attribute.ts';
 
 const REG: Address = '0x6971878d08a820dcd2ac83a879752788ade4f6c5';
@@ -38,6 +38,26 @@ describe('runway assessment', () => {
     expect(r.status).toBe('ok');
   });
 
+  it('a deposit smaller than the spend hides part of the burn: the runway is unknown, not overstated', () => {
+    // spent 5, received 3: the balance fell by 2 only
+    const r = assess({ ...base, locked: 98n * ETH, lockedThen: 100n * ETH, deposits: 1, txCount: 100 });
+    expect([r.runwayHours, r.burnPerHour, r.burned, r.avgFee, r.runwayTxs]).toEqual([null, null, null, null, null]);
+    expect(r.reasons.join(' ')).toMatch(/deposit landed in the window/);
+  });
+
+  it('still alerts after a deposit when even the visible burn leaves too little runway', () => {
+    const r = assess({ ...base, locked: ETH, lockedThen: 2n * ETH, deposits: 1 }); // at most 1 h left
+    expect(r.status).toBe('critical');
+    expect(r.reasons.join(' ')).toMatch(/at most 1 h/);
+    expect(r.runwayHours).toBeNull();
+  });
+
+  it('says so when deposits could not be read, instead of reporting a runway', () => {
+    const r = assess({ ...base, deposits: null });
+    expect(r.runwayHours).toBeNull();
+    expect(r.reasons.join(' ')).toMatch(/deposits in the window could not be read/);
+  });
+
   it('turns a Sponsored event count into a per-transaction runway', () => {
     const r = assess({ ...base, lockedThen: base.locked + ETH / 100n, txCount: 100 }); // 1e14 wei per tx
     expect(r.avgFee).toBe(ETH / 10_000n);
@@ -61,7 +81,12 @@ describe('checkSponsor', () => {
           return x(0n); // withdrawalOf
         }
         if (method === 'eth_getLogs') {
-          expect((p[0] as { topics: string[] }).topics[0]).toBe(SPONSORED_TOPIC);
+          const f = p[0] as { address: string; topics: string[] };
+          if (f.topics[0] === LOCKED_TOPIC) {
+            expect(f).toMatchObject({ address: REG, topics: [LOCKED_TOPIC, `0x${SP.slice(2).padStart(64, '0')}`] });
+            return [];
+          }
+          expect(f).toMatchObject({ address: SP, topics: [SPONSORED_TOPIC] });
           return [{ data: encodeAbiParameters([{ type: 'bytes4' }, { type: 'uint8' }, { type: 'uint256' }], ['0x12345678', 0, 1n]) }, { data: '0x' }];
         }
         throw new Error(method);
@@ -75,14 +100,15 @@ describe('checkSponsor', () => {
     const ranges: [bigint, bigint][] = [];
     const rpc: RpcClient = {
       async request({ method, params }) {
-        const p = params as { fromBlock: string; toBlock: string }[];
+        const p = params as { fromBlock: string; toBlock: string; topics: string[] }[];
         if (method === 'eth_blockNumber') return x(10_000n);
         if (method === 'eth_getBlockByNumber') return { timestamp: x(BigInt(ranges.length)) };
         if (method === 'eth_call') return x(ETH);
         if (method === 'eth_getLogs') {
           const r: [bigint, bigint] = [BigInt(p[0].fromBlock), BigInt(p[0].toBlock)];
-          ranges.push(r);
           if (r[1] - r[0] + 1n > 1000n) throw new Error('block range too large');
+          if (p[0].topics[0] === LOCKED_TOPIC) return [];
+          ranges.push(r);
           return [{ data: '0x' }];
         }
         throw new Error(method);
@@ -91,6 +117,27 @@ describe('checkSponsor', () => {
     const r = await checkSponsor(rpc, REG, SP, { windowBlocks: 2500 });
     expect(ranges.map(([a, b]) => b - a + 1n).reduce((a, b) => a + b, 0n)).toBe(2500n);
     expect(r.txCount).toBe(3);
+  });
+
+  it('finds a deposit from the registry event and reports the runway as unknown', async () => {
+    // topic of the registry's Locked event, as recorded on Atlantic in block 34831533
+    expect(LOCKED_TOPIC).toBe('0xd4665e3049283582ba6f9eba07a5b3e12dab49e02da99e8927a47af5d134bea5');
+    const rpc = (locks: () => unknown[]): RpcClient => ({
+      async request({ method, params }) {
+        const p = params as unknown[];
+        if (method === 'eth_blockNumber') return x(1000n);
+        if (method === 'eth_getBlockByNumber') return { timestamp: x(p[0] === x(1000n) ? 13_600n : 10_000n) };
+        if (method === 'eth_call') return (p[0] as { data: string }).data.startsWith('0x59355736') ? x(p[1] === x(1000n) ? 98n * ETH : 100n * ETH) : x(0n);
+        if (method === 'eth_getLogs') return (p[0] as { topics: string[] }).topics[0] === LOCKED_TOPIC ? locks() : [];
+        throw new Error(method);
+      },
+    });
+    const seen = await checkSponsor(rpc(() => [{}]), REG, SP);
+    expect(seen.runwayHours).toBeNull();
+    expect(seen.reasons.join(' ')).toMatch(/deposit landed/);
+    const unread = await checkSponsor(rpc(() => { throw new Error('logs unavailable'); }), REG, SP);
+    expect(unread.reasons.join(' ')).toMatch(/could not be read/);
+    expect((await checkSponsor(rpc(() => []), REG, SP)).runwayHours).toBe(49);
   });
 
   const exitRpc = (withdrawal: string): RpcClient => ({

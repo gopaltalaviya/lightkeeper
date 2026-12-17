@@ -287,6 +287,17 @@ describe('lk CLI', () => {
     expect(d.out.join('\n')).toMatch(/critical/i);
   });
 
+  it('monitor: refuses an alert limit that is not a number instead of turning the alert off', async () => {
+    for (const bad of [['--warn-hours', 'abc'], ['--warn-hours', ''], ['--critical-hours', 'x'], ['--critical-hours=-1'], ['--min-txs', 'x'], ['--min-txs', '1.5'], ['--window', '0'], ['--window', 'x'], ['--window', '99999999999999999999'], ['--window', '200001']]) {
+      const d = deps(world());
+      const asked: string[] = [];
+      const inner = d.request!;
+      d.request = async (m, params) => (asked.push(m), inner(m, params));
+      expect(await main(['monitor', SPONSOR, ...bad], d), bad.join(' ')).toBe(1);
+      expect(asked, bad.join(' ')).toEqual([]); // refused before the chain is read
+    }
+  });
+
   it('verify-code: matches the QuotaSponsor artifact with immutables filled in, exit 1 when a byte differs', async () => {
     const art = JSON.parse(readFileSync(new URL('../contracts/out/QuotaSponsor.sol/QuotaSponsor.json', import.meta.url), 'utf8'));
     const code: string = art.deployedBytecode.object;

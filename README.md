@@ -132,7 +132,7 @@ Preflight uses the same view before sending. A decline names its rule (`sponsor 
 
 ### Pool monitor
 
-`lk monitor <sponsor...>` reports the locked balance, any pending withdrawal and the block from which it can be claimed, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
+`lk monitor <sponsor...>` reports the locked balance, any pending withdrawal and the block from which it can be claimed, the burn rate (from the vault balance) and the runway in hours and, where the sponsor emits `Sponsored` events, in transactions. If a deposit landed in the window, the spend cannot be told from the balance, so the runway is reported as unknown; the alerts still use what is visible. An alert limit that is not a number is refused. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
 
 ### Check deployed code against the source
 
@@ -162,7 +162,7 @@ What a sponsor paid, and for whom. Per sender, it counts the calls the sponsor p
 
 Run on the recorded Atlantic proof, it gives the same numbers as `SUBMISSION_PROOF.md`: 11 sponsored-type transactions, every vault debit matching.
 
-The event search is capped at 200,000 blocks and the scan at 2,000, so a report never floods a rate-limited RPC. The events come from `willPay`; that the node keeps them in the sponsored transaction's receipt has been checked on a local chain only, so use `--scan` or `--proof-state` where in doubt.
+The event search is capped at 200,000 blocks and the scan at 2,000, so a report never floods a rate-limited RPC. The events come from `willPay`; the node keeps them for sponsored transactions (checked on Atlantic for the QuotaSponsor proof). A direct `willPay` call also emits one; use `--scan` or `--proof-state` where in doubt.
 
 ### Console
 
@@ -175,7 +175,7 @@ A read-only web console for the same data:
 ![The console inspecting ChallengeSponsor on Atlantic: vault balance and max gas price, runway, and the remaining quota of accounts A, B and C](docs/console.png)
 
 - **Live workflow:** an animated walk of one sponsored call through the five gates (sign, admit, `willPay`, app call, settlement), for a valid call, C spoofing A, a gas limit over the cap, and a reverting app call. It shows where each one stops and who pays.
-- **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway (the number of sponsored calls is counted from GuardedSponsor's `Sponsored` events; for any other sponsor it is shown as not counted, rather than as 0), the GuardedSponsor policy and pool use, and each account's role and quota for the current period.
+- **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway (the number of sponsored calls is counted from the `Sponsored` events of GuardedSponsor and QuotaSponsor; for any other sponsor it is shown as not counted, rather than as 0), the GuardedSponsor policy and pool use with each account's role and quota for the current period, or the QuotaSponsor policy with the calls and budget each account has left.
 - **Boundary proof:** every case of `npm run prove` with its verdict, transaction, block, gas, quota change and preflight checks. It loads `proof-state.json` from the checkout, or a file you drop on it.
 
 The page has no dependencies and loads nothing from other sites. Its server listens on 127.0.0.1 only and serves `web/` and the two proof files (only if they are JSON). It relays a fixed list of read methods to `LK_RPC`, so no key is ever involved. It also defends against websites you visit while it runs:

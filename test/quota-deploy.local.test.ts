@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPublicClient, createWalletClient, encodeFunctionData, http, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { loadArtifact } from '../src/deploy.ts';
-import { deployQuotaSponsor, type QuotaPlan } from '../src/quota-deploy.ts';
+import { deployQuotaSponsor, sentIn, type QuotaPlan, type QuotaResult } from '../src/quota-deploy.ts';
 import { httpRequest } from '../src/rpc.ts';
 
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
@@ -100,5 +100,59 @@ describe.skipIf(!enabled)('QuotaSponsor on a local chain: deploy, configure, dec
   it('refuses a resume against a sponsor owned by another key', async () => {
     const other: Hex = '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a'; // anvil #4
     await expect(deployQuotaSponsor(req, other, { ...plan, sponsor }, {})).rejects.toThrow(/owner is/);
+  }, 30_000);
+
+  it('reports a sent transaction before waiting for it, so a run that dies here leaves a record', async () => {
+    const seen: Partial<QuotaResult>[] = [];
+    await req('evm_setAutomine', [false]);
+    const run = deployQuotaSponsor(req, DEPLOYER, plan, { onProgress: (p) => seen.push(p) });
+    run.catch(() => {});
+    try {
+      for (let i = 0; i < 50 && !seen.length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(seen[0]).toMatchObject({ steps: [], sent: { step: 'deploy QuotaSponsor', tx: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
+      expect(sentIn(JSON.parse(JSON.stringify(seen[0])))).toBe(seen[0].sent!.tx);
+      expect(await req('eth_getTransactionReceipt', [seen[0].sent!.tx])).toBeNull(); // reported while unmined
+    } finally {
+      await req('evm_setAutomine', [true]);
+      await req('evm_mine', []);
+    }
+    const done = await run;
+    expect(seen.at(-1)!.sent).toBeUndefined();
+    expect(sentIn({ ...done, complete: true })).toBeUndefined();
+  }, 60_000);
+
+  it('refuses to resume while the recorded transaction has no receipt, whatever the node says about pending ones', async () => {
+    let sent = 0;
+    const counted: typeof req = (m, p) => (m === 'eth_sendRawTransaction' && sent++, req(m, p));
+    const more = { ...plan, sponsor, fund: 2n * 10n ** 18n };
+    await expect(deployQuotaSponsor(counted, DEPLOYER, more, { sent: `0x${'11'.repeat(32)}` })).rejects.toThrow(/unconfirmed/);
+    expect(sent).toBe(0);
+  }, 30_000);
+
+  it('never funds twice: refuses to run while an earlier transaction of the deployer is unconfirmed', async () => {
+    const lockedAbi = parseAbi(['function lockedBalanceOf(address) view returns (uint256)']);
+    const locked = () => pub.readContract({ address: registry, abi: lockedAbi, functionName: 'lockedBalanceOf', args: [sponsor] });
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    const more = { ...plan, sponsor, fund: 3n * 10n ** 18n };
+    await req('evm_setAutomine', [false]);
+    let sent = 0;
+    try {
+      // an earlier run sent this top-up (1 to 3 PROS) and died before its receipt
+      const hash = await wallet.writeContract({ address: sponsor, abi: art().abi, functionName: 'fund', value: 2n * 10n ** 18n } as never);
+      const counted: typeof req = (m, p) => (m === 'eth_sendRawTransaction' && sent++, req(m, p));
+      const rerun = deployQuotaSponsor(counted, DEPLOYER, more, {});
+      rerun.catch(() => {});
+      const end = await Promise.race([rerun.then(() => 'finished', (e: Error) => e.message), new Promise((ok) => setTimeout(() => ok('still waiting for its own transaction'), 5_000))]);
+      expect({ sent, end }).toEqual({ sent: 0, end: expect.stringMatching(/unconfirmed/) });
+      await req('evm_mine', []);
+      expect((await pub.getTransactionReceipt({ hash })).status).toBe('success');
+    } finally {
+      await req('evm_setAutomine', [true]);
+    }
+    expect(await locked()).toBe(3n * 10n ** 18n);
+    const after = await deployQuotaSponsor(req, DEPLOYER, more, {});
+    expect(after.steps.every((s) => s.skipped)).toBe(true);
+    expect(await locked()).toBe(3n * 10n ** 18n);
   }, 30_000);
 });
