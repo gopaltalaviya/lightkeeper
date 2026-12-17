@@ -120,6 +120,7 @@ export function createUiServer(o: UiOptions): Server {
     throw new Error('LK_RPC is not a valid URL'); // never echo it: it may carry an API key
   }
   if (rpc.protocol !== 'http:' && rpc.protocol !== 'https:') throw new Error('LK_RPC must be an http(s) URL');
+  if (rpc.username || rpc.password) throw new Error('LK_RPC must not contain a user name or password'); // fetch refuses such a URL
   if (!/^https?:\/\/[^\s"'<>]+$/.test(o.explorer)) throw new Error('the explorer URL must be http(s)');
   // pieces of the RPC URL that could identify a key, removed from anything relayed back
   const secrets = [o.rpcUrl, rpc.username, rpc.password, rpc.pathname.length > 1 ? rpc.pathname : '', rpc.search]

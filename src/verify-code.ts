@@ -78,18 +78,19 @@ export function verifyCode(onchain: Hex | string, artifact: FoundryArtifact): Co
     }
   }
   if (firstDiff === null && a.length !== b.length) firstDiff = n;
+  const immutables = Object.entries(artifact.deployedBytecode.immutableReferences ?? {}).map(([id, refs]) => {
+    const vals = refs.map((r) => toHexBytes(code.slice(r.start, r.start + r.length)));
+    return { id, value: vals[0] ?? '0x', consistent: vals.every((v) => v === vals[0]) };
+  });
   return {
-    match: firstDiff === null,
+    match: firstDiff === null && immutables.every((i) => i.consistent),
     size: code.length,
     expectedSize: expected.length,
     codeHash: keccak256(toHexBytes(code)),
     maskedHash: keccak256(toHexBytes(a)),
     firstDiff,
     immutableBytes: ranges.reduce((s, r) => s + r.length, 0),
-    immutables: Object.entries(artifact.deployedBytecode.immutableReferences ?? {}).map(([id, refs]) => {
-      const vals = refs.map((r) => toHexBytes(code.slice(r.start, r.start + r.length)));
-      return { id, value: vals[0] ?? '0x', consistent: vals.every((v) => v === vals[0]) };
-    }),
+    immutables,
   };
 }
 

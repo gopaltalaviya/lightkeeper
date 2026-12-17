@@ -161,7 +161,7 @@ lk report <sponsor> --from-block 34297900 --to-block 34298100 --scan   # any spo
 lk report <sponsor> --proof-state proof-state.json --csv              # the transactions of a proof run
 ```
 
-What a sponsor paid, and for whom. Per sender, it counts the calls the sponsor paid for, the app calls that reverted (still charged to the sponsor) and the requests the sponsor declined (the sender paid). Per block, it compares what the sponsor owed with its vault debit, like `lk attribute`. Every number comes from receipts and balances, not from the events; an event only adds what the approval reserved (`gasLimit × maxFeePerGas`), so you can see how much more a budget is charged than the fee paid. The output is a table, `--json` or `--csv`. Exit code 1 means a block did not reconcile.
+What a sponsor paid, and for whom. Per sender, it counts the calls the sponsor paid for, the app calls that reverted (still charged to the sponsor) and the requests the sponsor declined (the sender paid). Per block, it compares what the sponsor owed with its vault debit, like `lk attribute`. Every number comes from receipts and balances, not from the events; an event only adds what the approval reserved (`gasLimit × maxFeePerGas`), so you can see how much more a budget is charged than the fee paid. The output is a table, `--json` or `--csv`. Exit code 1 means a block did not reconcile. Exit codes: 0 when every block matches, 1 on a mismatch, 2 when a block could not be fully reconciled.
 
 Run on the recorded Atlantic proof, it gives the same numbers as `SUBMISSION_PROOF.md`: 11 sponsored-type transactions, every vault debit matching.
 
@@ -175,7 +175,7 @@ npm run ui        # http://127.0.0.1:4646
 
 A read-only web console for the same data:
 
-![The console inspecting ChallengeSponsor on Atlantic: vault balance and max gas price, runway, and the remaining quota of accounts A, B and C](docs/console.png)
+![The console inspecting the Track 1 QuotaSponsor on Atlantic: vault balance and max gas price, runway, policy, and the quota left for accounts A, B and C](docs/console.png)
 
 - **Live workflow:** an animated walk of one sponsored call through the five gates (sign, admit, `willPay`, app call, settlement), for a valid call, C spoofing A, a gas limit over the cap, and a reverting app call. It shows where each one stops and who pays.
 - **Inspect a sponsor:** vault balance, max gas price P, pending withdrawal, burn rate and runway (the number of sponsored calls is counted from the `Sponsored` events of GuardedSponsor and QuotaSponsor; for any other sponsor it is shown as not counted, rather than as 0), the GuardedSponsor policy and pool use with each account's role and quota for the current period, or the QuotaSponsor policy with the calls and budget each account has left.
@@ -310,9 +310,9 @@ The script makes six steps, and each one is a separate transaction:
 5. `setRegistryMaxGasPrice`;
 6. `fund`.
 
-The call signature, gas cap and app address are checked before anything is sent. After every step the script writes the addresses and hashes so far to `deployment.json` (`"complete": false` until the last step), so a failed run always leaves its resume point. It will not overwrite an earlier record unless you are resuming it.
+The call signature, gas cap and app address are checked before anything is sent. The script writes the addresses and hashes so far to `deployment.json` as soon as a transaction is sent and after every step (`"complete": false` until the last step), so a failed run always leaves its resume point. It will not overwrite an earlier record unless you are resuming it.
 
-- **To resume:** re-run with `--guard <address>`. Steps already on-chain are skipped. If a send's response is lost but the node has the transaction, the step completes instead of failing.
+- **To resume:** re-run with `--guard <address>`. Steps already on-chain are skipped. If a send's response is lost but the node has the transaction, the step completes instead of failing. A resumed run refuses to send anything while an earlier transaction of the deployer is unconfirmed, so it cannot deploy or fund twice, and it keeps the hashes recorded before.
 - **Roles:** with `--accounts A,B,C`, only A and B are allowlisted, and the script fails if C is allowlisted on-chain, also on resume. `--allow` cannot be combined with `--accounts`.
 - **Order matters:** a new vault's `max_gasprice` (P) is 0, and the node admits a sponsored transaction only when `max_fee_per_gas <= P`. So P is set before anything can be sponsored, and preflight checks it (`vault-gasprice`).
 - **Gas cap:** `willPay` runs inside the transaction, and its gas comes out of the transaction's gas limit, which the rule's `--max-gas` caps. Set the cap to at least the app call plus `willPay`, or every sponsored call runs out of gas and is still charged. The default of 200000 covers a simple storage write. Preflight's `gas` check measures the exact amount.
@@ -526,11 +526,12 @@ Rate-limit replies are retried, whether they arrive as HTTP 429 or as a JSON-RPC
 ## Layout
 
 ```
-src/        tx.ts (0x53 codec)  preflight.ts  attribute.ts  monitor.ts  report.ts  voucher.ts  flow.ts  prove.ts  deploy.ts  quota-deploy.ts  rpc.ts  cli.ts  ui-server.ts
+src/        tx.ts (0x53 codec)  preflight.ts  decision.ts (sponsor decline reasons)  flow.ts  attribute.ts  why.ts  monitor.ts  report.ts
+            verify-code.ts  voucher.ts  prove.ts  deploy.ts  quota-deploy.ts  deploy-record.ts  rpc.ts  abi.ts  guard-abi.ts  cli.ts  ui-server.ts
             mcp.ts (agent tools)  index.ts (library entry)
 src/pq/     wots.ts (WOTS+ signer and Merkle tree)  keystore.ts (one-time key state)
 examples/   send-sponsored.ts  watch-sponsor.ts  mcp.config.example.json
-contracts/  src/QuotaSponsor.sol (Atlantic sponsor)  src/GuardedSponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
+contracts/  src/QuotaSponsor.sol (Atlantic sponsor)  src/GuardedSponsor.sol  src/interfaces/ISponsor.sol  src/pq/WotsVerifier.sol  src/examples/StoreApp.sol  test/
 scripts/    prove.ts  deploy-quota.ts  deploy-guard.ts  ui.ts  gen-fixtures.ts (TS→Solidity parity fixtures)
 web/        index.html (the console: one self-contained page)
 docs/       console.png  proof.png (README screenshots)

@@ -213,7 +213,7 @@ describe('local UI server: cross-site and upstream abuse', () => {
     } finally {
       mode = 'ok';
     }
-    const down = createUiServer(opts({ rpcUrl: `http://user:${SECRET}@127.0.0.1:1/x/${SECRET}` }));
+    const down = createUiServer(opts({ rpcUrl: `http://127.0.0.1:1/x/${SECRET}` }));
     const port = await listen(down);
     try {
       const r = await fetch(`http://127.0.0.1:${port}/rpc`, { method: 'POST', headers: JSON_HDR, body: JSON.stringify({ method: 'eth_chainId', params: [] }) });
@@ -222,6 +222,17 @@ describe('local UI server: cross-site and upstream abuse', () => {
     } finally {
       down.close();
     }
+  });
+
+  it('refuses an RPC URL with a user name or password at startup, without repeating it (no request could succeed)', () => {
+    let message = '';
+    try {
+      createUiServer(opts({ rpcUrl: `http://user:${SECRET}@127.0.0.1:1/` }));
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/user name or password/);
+    expect(message).not.toContain(SECRET);
   });
 
   it('refuses unsafe settings at startup: a non-http explorer or RPC URL', () => {

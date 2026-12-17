@@ -20,7 +20,7 @@ import { httpRequest, parseRateLimit, rpcClient, type RawRequest } from './rpc.t
 import { signSponsoredTx, sponsoredTxHash, type SponsoredTxFields } from './tx.ts';
 import { decisionText } from './decision.ts';
 import { renderWhy, whyTx } from './why.ts';
-import { findSponsoredTxs, renderReport, spendReport } from './report.ts';
+import { findSponsoredTxs, renderReport, spendReport, type SpendReport } from './report.ts';
 import { buildEcdsaPayerData, voucherDigest, type GuardDomain, type Voucher } from './voucher.ts';
 import { loadArtifact, verifyCode, type FoundryArtifact } from './verify-code.ts';
 
@@ -51,8 +51,8 @@ Commands
                                  (exit 0 all match, 1 mismatch, 2 not a plain match)
   why <txhash...>                explain a mined sponsored tx: sponsored, app revert, or declined and by which sponsor rule
   monitor <sponsor...>           vault balance, pending withdrawal, burn rate and runway (exit 0/1/2)
-  report <sponsor>               what the sponsor paid, per sender and per block, reconciled with its vault (exit 1 on a mismatch):
-                                 --from-block <n> --to-block <n> (Sponsored events; add --scan for any sponsor, up to 2,000 blocks),
+  report <sponsor>               what the sponsor paid, per sender and per block, reconciled with its vault (exit 0 all match, 1 mismatch,
+                                 2 not a plain match): --from-block <n> --to-block <n> (Sponsored events; add --scan for any sponsor, up to 2,000 blocks),
                                  --proof-state <file>, or <txhash...>; output as a table, --json or --csv
   voucher                        issue a GuardedSponsor voucher (--scheme ecdsa | wots) as payer_data
   verify-code <address>          compare the code at an address with a Foundry artifact, immutables masked (exit 1 on mismatch):
@@ -392,6 +392,13 @@ async function cmdAttribute(c: Ctx, hashes: string[]): Promise<number> {
   return attributionExit(r);
 }
 
+/** 0: every block matches; 1: a mismatch; 2: a block that could not be fully reconciled. */
+export const reportExit = (r: Pick<SpendReport, 'blocks'>): 0 | 1 | 2 =>
+  r.blocks.some((b) => b.verdict === 'mismatch') ? 1 : r.blocks.some((b) => b.verdict !== 'match') ? 2 : 0;
+
+/** Declines emit no Sponsored event: an event search cannot see them, a scan or a plain hash list can. */
+export const seesDeclines = (o: { 'from-block'?: string; scan?: boolean }): boolean => !!o.scan || o['from-block'] === undefined;
+
 async function cmdReport(c: Ctx, args: string[]): Promise<number> {
   const [who, ...hashes] = args;
   if (!who) throw new UsageError('report needs the sponsor address');
@@ -416,16 +423,14 @@ async function cmdReport(c: Ctx, args: string[]): Promise<number> {
   }
   const rpc = rpcClient(c.req);
   let reserved: Map<string, bigint> | undefined;
-  // Declines emit no Sponsored event: an event search alone cannot see them (a scan or a hash list can).
-  const eventsOnly = o['from-block'] !== undefined && !o.scan && list.length === 0;
   if (o['from-block'] !== undefined) {
     const found = await findSponsoredTxs(rpc, sponsor, { from: parseInt64(o['from-block'], '--from-block'), to: parseInt64(o['to-block']!, '--to-block'), source: o.scan ? 'scan' : 'events' });
     list.push(...found.hashes);
     reserved = found.reserved;
   }
-  const r = await spendReport(rpc, c.registry, sponsor, list, reserved, { declinesVisible: !eventsOnly });
+  const r = await spendReport(rpc, c.registry, sponsor, list, reserved, { declinesVisible: seesDeclines(o) });
   c.deps.print(renderReport(r, o.csv ? 'csv' : o.json ? 'json' : 'table'));
-  return r.totals.mismatches ? 1 : 0;
+  return reportExit(r);
 }
 
 async function cmdMonitor(c: Ctx, sponsors: string[]): Promise<number> {

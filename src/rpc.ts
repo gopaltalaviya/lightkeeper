@@ -67,7 +67,11 @@ export function httpRequest(url: string, opts: HttpOptions = {}): RawRequest {
     sent.push(now());
   };
   let id = 0;
+  const parsed = URL.canParse(url) ? new URL(url) : undefined;
+  const usable = !!parsed && /^https?:$/.test(parsed.protocol);
   return async (method, params) => {
+    if (!usable) throw new Error('the RPC URL is not a valid http(s) address (check LK_RPC or --rpc)'); // not echoed: it may hold an API key
+    if (parsed.username || parsed.password) throw new Error('the RPC URL must not contain a user name or password (check LK_RPC or --rpc)'); // fetch refuses it, and would repeat it
     let last = '';
     let wait: number | undefined;
     for (let attempt = 0; attempt <= retries; attempt++) {

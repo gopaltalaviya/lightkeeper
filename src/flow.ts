@@ -2,7 +2,7 @@
  * The send flow shared by the CLI and the proof runner: build a 0x53 tx, preflight it (sizing gasLimit
  * when not fixed), broadcast it once, and wait for the receipt.
  */
-import type { Address, Hex } from 'viem';
+import { encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { guardErrorsAbi } from './guard-abi.ts';
 import { preflight, type PreflightReport } from './preflight.ts';
 import { isRateLimitError, preflightClient, type RawRequest } from './rpc.ts';
@@ -44,9 +44,31 @@ export async function buildTx(req: RawRequest, sender: Address, spec: TxSpec): P
   };
 }
 
+const quotaAbi = parseAbi(['function rules(address, bytes4) view returns (bool, uint64)', 'function quotas(address) view returns (uint32, uint128, uint64)']);
+
+/**
+ * The largest gasLimit a sponsor that declined over gas or budget would accept: the rule's gas cap, or what the
+ * sender's remaining budget covers at this fee. Undefined for another reason, or when it cannot be read.
+ */
+async function gasAllowed(req: RawRequest, tx: SponsoredTxFields, sender: Address, d: PreflightReport['decision']): Promise<bigint | undefined> {
+  if (!d || d.approved || tx.maxFeePerGas === 0n) return undefined;
+  const word = async (data: Hex, i: number) => {
+    const r = (await req('eth_call', [{ to: tx.payer, data }, 'latest']).catch(() => '0x')) as string;
+    return r.length === 2 + 64 * (i + 1) || r.length > 2 + 64 * (i + 1) ? BigInt(`0x${r.slice(2 + 64 * i, 66 + 64 * i)}`) : undefined;
+  };
+  if (d.name === 'InsufficientBudget') return d.remainingWei === undefined ? undefined : d.remainingWei / tx.maxFeePerGas;
+  if (d.source !== 'explain') return undefined;
+  if (d.name === 'GasCapExceeded' && tx.to) return word(encodeFunctionData({ abi: quotaAbi, functionName: 'rules', args: [tx.to, tx.data.slice(0, 10) as Hex] }), 1);
+  if (d.name === 'NoWeiLeft') {
+    const wei = await word(encodeFunctionData({ abi: quotaAbi, functionName: 'quotas', args: [sender] }), 1);
+    return wei === undefined ? undefined : wei / tx.maxFeePerGas;
+  }
+  return undefined;
+}
+
 /**
  * Preflight. Unless `fixedGas`, size gasLimit to required x 1.2 (rounded up to 1,000), staying within a
- * sponsor gas cap reported as GasCapExceeded.
+ * sponsor gas cap, and within the sender's remaining budget, when the first guess exceeds either.
  */
 export async function sizedPreflight(
   req: RawRequest,
@@ -65,6 +87,17 @@ export async function sizedPreflight(
     tx = { ...tx, gasLimit: cap };
     r = await run(tx);
   }
+  // A sponsor that declines by returning false: try again at what it would accept (the cap first, then the budget).
+  const first = { tx, r };
+  for (let i = 0; i < 2 && r.decision && !r.decision.approved; i++) {
+    const max = await gasAllowed(req, tx, sender, r.decision);
+    if (max === undefined || max <= 21_000n || max >= tx.gasLimit) break;
+    cap = max;
+    tx = { ...tx, gasLimit: max };
+    r = await run(tx);
+  }
+  // Too little for this call with a margin: a call that runs out of gas is still charged, so report the decline.
+  if (first.r.decision && !first.r.decision.approved && (r.requiredGas === undefined || (cap !== undefined && (r.requiredGas * 11n) / 10n > cap))) return first;
   if (r.requiredGas === undefined) return { tx, r };
   let gas = (((r.requiredGas * 12n) / 10n + 999n) / 1000n) * 1000n;
   if (cap !== undefined && gas > cap) gas = cap;

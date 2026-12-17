@@ -6,10 +6,13 @@
  * Steps: deploy; `setRule` for the app call; `setQuota` per sender (compare-and-set, so a re-run cannot
  * restore spent quota); `setRegistryMaxGasPrice`; optionally `fund`.
  */
-import { createPublicClient, createWalletClient, custom, keccak256, parseAbiItem, toFunctionSelector, type Address, type Chain, type Hex } from 'viem';
+import { createPublicClient, createWalletClient, custom, parseAbiItem, toFunctionSelector, type Address, type Chain, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { loadArtifact } from './deploy.ts';
+import { checkResume, deploySend } from './deploy-record.ts';
 import type { RawRequest } from './rpc.ts';
+
+export { keepHashes, requireSameSponsor, sentIn } from './deploy-record.ts';
 
 export interface QuotaPlan {
   registry: Address;
@@ -34,34 +37,8 @@ export interface QuotaResult {
   steps: { step: string; tx?: Hex; skipped?: true }[];
   /** Only while a step is under way: the transaction that was sent and has no receipt yet. */
   sent?: { step: string; tx: Hex };
-}
-
-/** The steps of a resumed run, with the hashes an earlier record has for the steps that were already done. */
-export function keepHashes(saved: unknown, steps: QuotaResult['steps']): QuotaResult['steps'] {
-  const rec = (saved ?? {}) as Partial<QuotaResult>;
-  const name = (s: string) => s.replace(/ \(granted; .*\)$/, '');
-  const old = (Array.isArray(rec.steps) ? rec.steps : []).filter((x) => x?.tx && typeof x.step === 'string');
-  // The interrupted step counts too, unless it was sent again (its first transaction then reverted).
-  const sent = rec.sent;
-  if (sent?.tx && typeof sent.step === 'string' && !steps.some((s) => s.tx && name(s.step) === name(sent.step))) old.push(sent);
-  const out = steps.map((s) => {
-    const tx = s.tx ?? old.find((x) => name(x.step) === name(s.step))?.tx;
-    return tx ? { step: s.step, tx, ...(s.skipped ? { skipped: s.skipped } : {}) } : s;
-  });
-  // Earlier transactions without a step in this run: not reached yet, needless now, or done once more.
-  return [...out, ...old.filter((x) => !out.some((s) => s.tx === x.tx)).map(({ step, tx }) => ({ step, tx }))];
-}
-
-/** A record belongs to one sponsor: resuming it for another would mix the two deployments. */
-export function requireSameSponsor(saved: unknown, sponsor: Address) {
-  const was = (saved as Partial<QuotaResult> | null)?.sponsor;
-  if (typeof was === 'string' && was.toLowerCase() !== sponsor.toLowerCase()) throw new Error(`the deployment record is for another deployment: it records sponsor ${was}, not ${sponsor}; choose another --out`);
-}
-
-/** The transaction a saved, interrupted run was still waiting for; undefined when there is none. */
-export function sentIn(saved: unknown): Hex | undefined {
-  const tx = (saved as Partial<QuotaResult> | null)?.sent?.tx;
-  return typeof tx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(tx) ? tx : undefined;
+  /** The transaction an interrupted run was waiting for, when it turned out to have reverted. */
+  reverted?: Hex;
 }
 
 export async function deployQuotaSponsor(
@@ -72,19 +49,7 @@ export async function deployQuotaSponsor(
 ): Promise<QuotaResult> {
   const log = opts.log ?? (() => {});
   let current = 'deploy QuotaSponsor'; // the step being sent
-  // A lost send response is retried by the transport; if the node has these exact bytes, it succeeded.
-  const send = async (method: string, params: unknown[]) => {
-    try {
-      return await req(method, params);
-    } catch (e) {
-      if (method !== 'eth_sendRawTransaction') throw e;
-      const hash = keccak256(params[0] as Hex);
-      if (await req('eth_getTransactionByHash', [hash]).catch(() => null)) return hash;
-      if (typeof (e as { code?: unknown }).code === 'number') throw e; // the node answered and refused it
-      opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], sent: { step: current, tx: hash } });
-      throw new Error(`transaction ${hash} may have been sent, but the RPC did not answer (${(e as Error).message}); check it on the explorer before running this again`);
-    }
-  };
+  const send = deploySend(req, (tx) => opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], ...reverted, sent: { step: current, tx } }));
   const transport = custom({ request: ({ method, params }) => send(method, params as unknown[]) }, { retryCount: 0 });
   const chainId = BigInt((await req('eth_chainId', [])) as string);
   if (opts.expectedChainId !== undefined && chainId !== opts.expectedChainId) {
@@ -112,26 +77,15 @@ export async function deployQuotaSponsor(
   const appCode = await pub.getCode({ address: plan.app });
   if (!appCode || appCode === '0x') throw new Error(`no contract at ${plan.app} (the app)`);
 
-  // A transaction of an earlier run that is sent but not mined yet is invisible to the state checks below,
-  // so this run would send it again: a second sponsor, or a second funding.
-  // The recorded hash is checked first: it does not depend on the node counting its pending transactions.
-  const last = opts.sent ? ((await req('eth_getTransactionReceipt', [opts.sent])) as { contractAddress?: string | null } | null) : undefined;
-  if (last?.contractAddress && plan.sponsor) requireSameSponsor({ sponsor: last.contractAddress }, plan.sponsor);
-  if (last === null) {
-    throw new Error(`transaction ${opts.sent} of the interrupted run is unconfirmed; check it on the explorer and run this again once it is mined. Only if the explorer shows that it was dropped, delete the deployment record first`);
-  }
-  const [mined, pending] = await Promise.all([
-    pub.getTransactionCount({ address: account.address, blockTag: 'latest' }),
-    pub.getTransactionCount({ address: account.address, blockTag: 'pending' }),
-  ]);
-  if (pending > mined) throw new Error(`the deployer ${account.address} has ${pending - mined} unconfirmed transaction(s); wait until they are mined, then run this again`);
+  const old = await checkResume(req, account.address, { sent: opts.sent, sponsor: plan.sponsor, log });
+  const reverted = old ? { reverted: old } : {};
 
   const steps: QuotaResult['steps'] = [];
   let sponsor = plan.sponsor;
-  const progress = () => opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps] });
+  const progress = () => opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], ...reverted });
   const wait = async (step: string, hash: Hex) => {
     log(`${step}: sent ${hash}`);
-    opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], sent: { step, tx: hash } }); // recorded even if the wait below fails
+    opts.onProgress?.({ sponsor, owner: account.address, steps: [...steps], ...reverted, sent: { step, tx: hash } }); // recorded even if the wait below fails
     const rc = await pub.waitForTransactionReceipt({ hash });
     if (rc.status !== 'success') throw new Error(`${step}: tx ${hash} reverted`);
     steps.push({ step, tx: hash });
@@ -192,5 +146,5 @@ export async function deployQuotaSponsor(
     if (locked >= plan.fund) skip('fund');
     else await write('fund', 'fund', [], plan.fund - locked);
   }
-  return { sponsor, owner: account.address, steps };
+  return { sponsor, owner: account.address, steps, ...reverted };
 }

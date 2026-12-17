@@ -10,7 +10,6 @@ import {
   createPublicClient,
   createWalletClient,
   custom,
-  keccak256,
   parseAbi,
   parseAbiItem,
   toFunctionSelector,
@@ -20,6 +19,7 @@ import {
   type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { checkResume, deploySend, type DeployRecord, type DeployStep } from './deploy-record.ts';
 import type { RawRequest } from './rpc.ts';
 
 export interface GuardLimits {
@@ -57,7 +57,9 @@ export interface DeployResult {
   guard: Address;
   app: Address;
   owner: Address;
-  steps: { step: string; tx?: Hex; skipped?: boolean }[];
+  steps: DeployStep[];
+  /** The transaction an interrupted run was waiting for, when it turned out to have reverted. */
+  reverted?: Hex;
 }
 
 /** Sensible defaults: P = maxFee = 1 gwei (Pharos Atlantic's fixed base fee) keeps the vault floor low. */
@@ -98,6 +100,8 @@ export function loadArtifact(root: string, file: string, name: string): { abi: A
   return { abi: j.abi as Abi, bytecode: j.bytecode.object as Hex };
 }
 
+const DEPLOY_STEP = 'deploy GuardedSponsor';
+
 export async function deployGuard(
   req: RawRequest,
   key: Hex,
@@ -106,25 +110,16 @@ export async function deployGuard(
     root?: string;
     log?: (s: string) => void;
     expectedChainId?: bigint;
-    /** Called after every step with what exists so far, so a caller can save resume state as it goes. */
-    onProgress?: (p: { guard?: Address; app?: Address; owner: Address; steps: DeployResult['steps'] }) => void;
+    /** Called when a transaction is sent and after every step, with what exists so far, so a caller can save resume state as it goes. */
+    onProgress?: (p: Partial<DeployResult> & Pick<DeployResult, 'owner' | 'steps'> & Pick<DeployRecord, 'sent'>) => void;
+    /** The `sent` entry of the record, when resuming. */
+    sent?: DeployRecord['sent'];
   } = {},
 ): Promise<DeployResult> {
   const log = opts.log ?? (() => {});
   const root = opts.root ?? '.';
-  // A send whose response was lost (timeout, dropped connection) is retried by the transport; the node
-  // then answers "already known" or "nonce too low" although it has the tx. If the node knows the hash
-  // of these exact bytes, the send succeeded: return the hash instead of failing (and re-sending later).
-  const send = async (method: string, params: unknown[]) => {
-    try {
-      return await req(method, params);
-    } catch (e) {
-      if (method !== 'eth_sendRawTransaction') throw e;
-      const hash = keccak256(params[0] as Hex);
-      if (await req('eth_getTransactionByHash', [hash]).catch(() => null)) return hash;
-      throw e;
-    }
-  };
+  let current = ''; // the step being sent
+  const send = deploySend(req, (tx) => opts.onProgress?.({ guard, app, owner: account.address, steps: [...steps], ...reverted, sent: { step: current, tx } }));
   const transport = custom({ request: ({ method, params }) => send(method, params as unknown[]) }, { retryCount: 0 });
   const chainId = BigInt((await req('eth_chainId', [])) as string);
   if (opts.expectedChainId !== undefined && chainId !== opts.expectedChainId) {
@@ -158,11 +153,15 @@ export async function deployGuard(
     const code = await pub.getCode({ address: plan.app });
     if (!code || code === '0x') throw new Error(`no contract at ${plan.app} (the app)`);
   }
+  const old = await checkResume(req, account.address, { sent: opts.sent?.tx, sponsor: opts.sent?.step === DEPLOY_STEP ? plan.guard : undefined, log });
+  const reverted = old ? { reverted: old } : {};
   let app: Address | undefined = plan.app === 'example' ? undefined : plan.app;
   let guard = plan.guard;
-  const progress = () => opts.onProgress?.({ guard, app, owner: account.address, steps: [...steps] });
+  const progress = () => opts.onProgress?.({ guard, app, owner: account.address, steps: [...steps], ...reverted });
 
   const wait = async (step: string, hash: Hex) => {
+    log(`${step}: sent ${hash}`);
+    opts.onProgress?.({ guard, app, owner: account.address, steps: [...steps], ...reverted, sent: { step, tx: hash } }); // recorded even if the wait below fails
     const rc = await pub.waitForTransactionReceipt({ hash });
     if (rc.status !== 'success') throw new Error(`${step}: tx ${hash} reverted`);
     steps.push({ step, tx: hash });
@@ -173,23 +172,26 @@ export async function deployGuard(
 
   if (!app) {
     const a = loadArtifact(root, 'StoreApp.sol', 'StoreApp');
-    app = (await wait('deploy StoreApp (example app)', await wallet.deployContract({ abi: a.abi, bytecode: a.bytecode }))).contractAddress as Address;
+    current = 'deploy StoreApp (example app)';
+    app = (await wait(current, await wallet.deployContract({ abi: a.abi, bytecode: a.bytecode }))).contractAddress as Address;
     progress();
   }
 
   if (!guard) {
+    current = DEPLOY_STEP;
     const hash = await wallet.deployContract({ abi: guardArt.abi, bytecode: guardArt.bytecode, args: [plan.registry, account.address, plan.limits] });
-    guard = (await wait('deploy GuardedSponsor', hash)).contractAddress as Address;
+    guard = (await wait(DEPLOY_STEP, hash)).contractAddress as Address;
   } else {
     const code = await pub.getCode({ address: guard });
     if (!code || code === '0x') throw new Error(`no contract at ${guard}`);
-    steps.push({ step: 'deploy GuardedSponsor', skipped: true });
+    steps.push({ step: DEPLOY_STEP, skipped: true });
   }
   progress();
   const read = (functionName: string, args: unknown[] = []) => pub.readContract({ address: guard!, abi: guardArt.abi, functionName, args } as never) as Promise<unknown>;
   const owner = (await read('owner')) as Address;
   if (owner.toLowerCase() !== account.address.toLowerCase()) throw new Error(`the guard's owner is ${owner}, not the deployer key ${account.address}`);
   const write = async (step: string, functionName: string, args: unknown[], value = 0n) => {
+    current = step;
     const hash = await wallet.writeContract({ address: guard!, abi: guardArt.abi, functionName, args, value } as never);
     await wait(step, hash);
     progress();
@@ -261,7 +263,7 @@ export async function deployGuard(
     if (locked >= plan.fund) skip(`fund (locked ${locked})`);
     else await write(`fund ${plan.fund - locked}`, 'fund', [], plan.fund - locked);
   }
-  return { guard, app: app!, owner: account.address, steps };
+  return { guard, app: app!, owner: account.address, steps, ...reverted };
 }
 
 /**

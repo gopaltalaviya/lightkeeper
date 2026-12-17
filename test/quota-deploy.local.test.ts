@@ -9,9 +9,11 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPublicClient, createWalletClient, encodeFunctionData, http, parseAbi, type Address, type Hex } from 'viem';
+import { createPublicClient, createWalletClient, encodeFunctionData, http, keccak256, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { loadArtifact } from '../src/deploy.ts';
+import { defaultLimits, deployGuard, loadArtifact, type DeployPlan, type DeployResult } from '../src/deploy.ts';
+import { buildTx, sizedPreflight } from '../src/flow.ts';
+import { deploySend } from '../src/deploy-record.ts';
 import { deployQuotaSponsor, keepHashes, requireSameSponsor, sentIn, type QuotaPlan, type QuotaResult } from '../src/quota-deploy.ts';
 import { httpRequest } from '../src/rpc.ts';
 
@@ -48,6 +50,26 @@ describe('QuotaSponsor deploy record', () => {
     expect(keepHashes({ sent: before.sent }, [])).toEqual([{ step: 'deploy QuotaSponsor', tx: '0x01' }]);
     // the interrupted transaction reverted and the step was sent again: only the new one did the work
     expect(keepHashes({ sent: { step: 'setRule x', tx: '0x05' } }, [{ step: 'setRule x', tx: '0x06' }])).toEqual([{ step: 'setRule x', tx: '0x06' }]);
+  });
+
+  it('a transaction that reverted is never recorded as the one that did the step', () => {
+    const before = { steps: [], sent: { step: 'fund', tx: '0x05' } };
+    expect(keepHashes(before, [{ step: 'fund', skipped: true }], '0x05')).toEqual([{ step: 'fund', skipped: true }]);
+  });
+
+  it('matches the steps of a GuardedSponsor, whose fund step names its amount', () => {
+    const before = { steps: [{ step: 'deploy StoreApp (example app)', tx: '0x01' }], sent: { step: 'fund 5', tx: '0x02' } };
+    expect(keepHashes(before, [{ step: 'fund (locked 5)', skipped: true }])).toEqual([{ step: 'fund (locked 5)', tx: '0x02', skipped: true }, { step: 'deploy StoreApp (example app)', tx: '0x01' }]);
+  });
+
+  it('records the hash when the node refuses a send but cannot say whether it has the transaction', async () => {
+    const lost: string[] = [];
+    const coded = Object.assign(new Error('already known'), { code: -32000 });
+    const node = (lookup: () => unknown) => deploySend(async (m) => { if (m === 'eth_sendRawTransaction') throw coded; return lookup(); }, (tx) => lost.push(tx));
+    await expect(node(() => { throw new Error('timeout'); })('eth_sendRawTransaction', ['0x1234'])).rejects.toThrow(/may have been sent/);
+    expect(lost).toEqual([keccak256('0x1234')]);
+    await expect(node(() => null)('eth_sendRawTransaction', ['0x1234'])).rejects.toBe(coded); // a plain refusal
+    expect(lost).toHaveLength(1);
   });
 
   it('a record is only resumed for its own sponsor', () => {
@@ -168,6 +190,97 @@ describe.skipIf(!enabled)('QuotaSponsor on a local chain: deploy, configure, dec
     const more = { ...plan, sponsor, fund: 2n * 10n ** 18n };
     await expect(deployQuotaSponsor(counted, DEPLOYER, more, { sent: `0x${'11'.repeat(32)}` })).rejects.toThrow(/unconfirmed/);
     expect(sent).toBe(0);
+  }, 30_000);
+
+  it('a lost answer on a resumed run still names the earlier reverted transaction in the record', async () => {
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    const tx = await wallet.sendTransaction({ to: sponsor, data: '0xdeadbeef', gas: 100_000n });
+    await pub.waitForTransactionReceipt({ hash: tx });
+    const lost: typeof req = async (m, p) => {
+      if (m === 'eth_sendRawTransaction' || m === 'eth_getTransactionByHash') throw new Error('connection lost'); // never reaches the node
+      return req(m, p);
+    };
+    const seen: Partial<QuotaResult>[] = [];
+    await expect(deployQuotaSponsor(lost, DEPLOYER, { ...plan, sponsor, fund: 5n * 10n ** 18n }, { sent: tx, onProgress: (p) => seen.push(p) })).rejects.toThrow(/may have been sent/);
+    expect(seen.at(-1)).toMatchObject({ reverted: tx, sent: { step: 'fund' } });
+  }, 30_000);
+
+  it('preflight sizes the gas limit within the rule cap and the quota left, instead of failing at its first guess', async () => {
+    const abi = art().abi;
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    const write = async (functionName: string, args: unknown[]) => pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: sponsor, abi, functionName, args } as never) });
+    const data = encodeFunctionData({ abi: parseAbi(['function bump(uint256 x)']), args: [1n] });
+    const sized = async (sender: Address) => sizedPreflight(req, registry, await buildTx(req, sender, { to: app, data, payer: sponsor, maxFee: FEE_CAP }), sender, false);
+    const selector = data.slice(0, 10) as Hex;
+    await write('setRule', [app, selector, true, 120_000n]);
+    const capped = await sized(A);
+    expect(capped.r.checks.filter((c) => c.status === 'fail')).toEqual([]);
+    expect(capped.tx.gasLimit).toBeLessThanOrEqual(120_000n);
+    await write('setRule', [app, selector, true, MAX_GAS]);
+    // C may spend 120,000 gas worth: less than the 300,000 gas first guess, enough for the call
+    await write('setQuota', [C, { callsLeft: 0, weiLeft: 0n, version: 0n }, 1, 120_000n * FEE_CAP]);
+    const little = await sized(C);
+    expect(little.r.checks.filter((c) => c.status === 'fail')).toEqual([]);
+    expect(little.tx.gasLimit).toBeLessThanOrEqual(120_000n);
+    // just enough for the estimate, with no margin: refused, since running out of gas is still charged
+    const exact = (little.r.requiredGas! + 1n) * FEE_CAP;
+    await write('setQuota', [C, { callsLeft: 1, weiLeft: 120_000n * FEE_CAP, version: 1n }, 1, exact]);
+    const tight = await sized(C);
+    expect(tight.r.ok).toBe(false);
+    expect(tight.r.decision?.name).toBe('NoWeiLeft');
+    // not enough for the call at all: the sponsor's own reason is reported
+    await write('setQuota', [C, { callsLeft: 1, weiLeft: exact, version: 2n }, 1, 30_000n * FEE_CAP]);
+    const none = await sized(C);
+    expect(none.r.ok).toBe(false);
+    expect(none.r.decision?.name).toBe('NoWeiLeft');
+  }, 30_000);
+
+  it('GuardedSponsor: records a transaction before waiting for it, and never funds twice on resume', async () => {
+    const guardPlan: DeployPlan = { registry, app, call: 'function bump(uint256 x)', maxGas: MAX_GAS, allow: [A], limits: defaultLimits(MAX_GAS, FEE_CAP), vaultMaxGasPrice: FEE_CAP, fund: 10n ** 18n };
+    const lockedAbi = parseAbi(['function lockedBalanceOf(address) view returns (uint256)']);
+    const seen: (Partial<DeployResult> & { sent?: { step: string; tx: Hex } })[] = [];
+    const r = await deployGuard(req, DEPLOYER, guardPlan, { onProgress: (p) => seen.push(p) });
+    expect(seen[0]).toMatchObject({ steps: [], sent: { step: 'deploy GuardedSponsor', tx: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
+    expect(seen.at(-1)!.sent).toBeUndefined();
+
+    const more = { ...guardPlan, guard: r.guard, fund: 3n * 10n ** 18n };
+    let sent = 0;
+    const counted: typeof req = (m, p) => (m === 'eth_sendRawTransaction' && sent++, req(m, p));
+    await expect(deployGuard(counted, DEPLOYER, more, { sent: { step: 'fund 2000000000000000000', tx: `0x${'11'.repeat(32)}` } })).rejects.toThrow(/unconfirmed/);
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    await req('evm_setAutomine', [false]);
+    try {
+      await wallet.writeContract({ address: r.guard, abi: loadArtifact('.', 'GuardedSponsor.sol', 'GuardedSponsor').abi, functionName: 'fund', value: 2n * 10n ** 18n } as never);
+      const rerun = deployGuard(counted, DEPLOYER, more, {});
+      rerun.catch(() => {});
+      const end = await Promise.race([rerun.then(() => 'finished', (e: Error) => e.message), new Promise((ok) => setTimeout(() => ok('still waiting'), 5_000))]);
+      expect({ sent, end }).toEqual({ sent: 0, end: expect.stringMatching(/unconfirmed/) });
+      await req('evm_mine', []);
+    } finally {
+      await req('evm_setAutomine', [true]);
+    }
+    const after = await deployGuard(req, DEPLOYER, more, {});
+    expect(after.steps.every((s) => s.skipped)).toBe(true);
+    expect(await pub.readContract({ address: registry, abi: lockedAbi, functionName: 'lockedBalanceOf', args: [r.guard] })).toBe(3n * 10n ** 18n);
+    // a recorded deployment of another guard is not mixed into this one
+    const other = (seen[0] as { sent: { step: string; tx: Hex } }).sent;
+    await expect(deployGuard(counted, DEPLOYER, { ...more, guard: sponsor }, { sent: other })).rejects.toThrow(/records sponsor/);
+  }, 60_000);
+
+  it('resuming after the interrupted transaction reverted: says so, and names it in the record', async () => {
+    const chain = { id: CHAIN_ID, name: 'anvil', nativeCurrency: { name: 'PROS', symbol: 'PROS', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
+    const wallet = createWalletClient({ account: privateKeyToAccount(DEPLOYER), transport: http(RPC), chain });
+    const tx = await wallet.sendTransaction({ to: sponsor, data: '0xdeadbeef', gas: 100_000n });
+    expect((await pub.waitForTransactionReceipt({ hash: tx })).status).toBe('reverted');
+    const log: string[] = [];
+    const seen: Partial<QuotaResult>[] = [];
+    const r = await deployQuotaSponsor(req, DEPLOYER, { ...plan, sponsor }, { sent: tx, log: (s) => log.push(s), onProgress: (p) => seen.push(p) });
+    expect(r.reverted).toBe(tx);
+    expect(seen.every((p) => p.reverted === tx)).toBe(true);
+    expect(log.join('\n')).toMatch(new RegExp(`${tx}.*reverted`));
   }, 30_000);
 
   it('never funds twice: refuses to run while an earlier transaction of the deployer is unconfirmed', async () => {

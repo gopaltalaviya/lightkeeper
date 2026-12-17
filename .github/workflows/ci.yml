@@ -38,4 +38,8 @@ jobs:
         run: npm run test:contracts
 
       - name: SDK, CLI and agent-tool tests, with end-to-end flows on a local anvil chain
-        run: ANVIL_BIN="$(command -v anvil)" npm test
+        # fails here when anvil is missing: the end-to-end suites would otherwise be skipped and the job pass
+        run: |
+          ANVIL_BIN="$(command -v anvil)"
+          export ANVIL_BIN
+          npm test

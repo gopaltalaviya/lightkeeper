@@ -29,7 +29,9 @@ describe('verifyCode', () => {
     const twice: FoundryArtifact = {
       deployedBytecode: { object: TEMPLATE, immutableReferences: { '7': [{ start: 4, length: 2 }, { start: 6, length: 2 }] } },
     };
-    expect(verifyCode(ONCHAIN, twice).immutables).toEqual([{ id: '7', value: '0xdead', consistent: false }]);
+    const r2 = verifyCode(ONCHAIN, twice);
+    expect(r2.immutables).toEqual([{ id: '7', value: '0xdead', consistent: false }]);
+    expect(r2.match).toBe(false); // one immutable cannot hold two values in code built from this source
   });
 
   it('would mismatch without masking: the immutable range is what makes it match', () => {

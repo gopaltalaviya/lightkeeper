@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeErrorResult, keccak256, toHex, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { attributionExit, main, parseAmount, type CliDeps } from '../src/cli.ts';
+import { attributionExit, reportExit, seesDeclines, main, parseAmount, type CliDeps } from '../src/cli.ts';
 import { appErrorsAbi, revertText } from '../src/preflight.ts';
 import { guardErrorsAbi } from '../src/guard-abi.ts';
 import { decodeSponsoredTx, recoverSender } from '../src/tx.ts';
@@ -286,6 +286,13 @@ describe('lk CLI', () => {
     };
     expect(await main(['monitor', SPONSOR], d)).toBe(2);
     expect(d.out.join('\n')).toMatch(/critical/i);
+  });
+
+  it('report: exits 0 only when every block matches, and claims to see declines only when it looked for them', () => {
+    const r = (...v: string[]) => ({ blocks: v.map((verdict) => ({ verdict })) }) as unknown as Parameters<typeof reportExit>[0];
+    expect([reportExit(r('match')), reportExit(r('match', 'mismatch', 'shortfall')), reportExit(r('match', 'shortfall')), reportExit(r('vault-write-in-block'))]).toEqual([0, 1, 2, 2]);
+    // an event search cannot see declines, whatever hashes are added to it; a scan or a plain hash list can
+    expect([seesDeclines({ 'from-block': '1' }), seesDeclines({ 'from-block': '1', scan: true }), seesDeclines({})]).toEqual([false, true, true]);
   });
 
   it('attribute: only a full match exits 0', () => {

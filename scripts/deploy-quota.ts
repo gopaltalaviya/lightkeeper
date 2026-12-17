@@ -73,7 +73,7 @@ try {
 // Atomic, so a crash mid-write never loses the record; a resume keeps the hashes recorded before.
 const save = (r: Partial<QuotaResult> & { complete: boolean }) => {
   const tmp = `${o.out}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...r, steps: keepHashes(saved, r.steps ?? []) }, null, 2) + '\n');
+  writeFileSync(tmp, JSON.stringify({ ...r, steps: keepHashes(saved, r.steps ?? [], r.reverted) }, null, 2) + '\n');
   renameSync(tmp, o.out!);
 };
 try {

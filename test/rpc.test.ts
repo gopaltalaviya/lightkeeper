@@ -61,6 +61,27 @@ describe('JSON-RPC transport: rate limits', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('a mistyped RPC url is an error at once, not a network problem to retry, and is not repeated (it may hold a key)', async () => {
+    const fetchMock = vi.fn(async () => ok());
+    vi.stubGlobal('fetch', fetchMock);
+    const waits: number[] = [];
+    for (const url of ['my-secret-key', 'ftp://host/my-secret-key', '']) {
+      const e = await httpRequest(url, { sleep: async (ms) => void waits.push(ms) })('eth_chainId', []).then(() => undefined, (x: Error) => x);
+      expect(e?.message, url).toMatch(/RPC URL is not a valid http\(s\) address/);
+      expect(e?.message).not.toContain('my-secret-key');
+    }
+    expect(waits).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a user name or password in the RPC url (fetch would repeat the whole url in its error)', async () => {
+    for (const url of ['https://user:my-secret-key@host.invalid', 'https://my-secret-key@host.invalid/x']) {
+      const e = await httpRequest(url, { retries: 0, sleep: async () => {} })('eth_chainId', []).then(() => undefined, (x: Error) => x);
+      expect(e?.message).toMatch(/user name or password/);
+      expect(e?.message).not.toContain('my-secret-key');
+    }
+  });
+
   it('retries the Atlantic RPC\'s own per-second limit (-32011, with a trace id as data)', async () => {
     const limited = { jsonrpc: '2.0', id: 1, error: { code: -32011, message: 'cu limit exceeded; Request too fast per second.', data: { traceId: 'ab' } } };
     const seq = [reply(200, limited), reply(429, limited), ok()];

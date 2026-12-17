@@ -14,11 +14,12 @@
  * --guard <addr> to resume: steps already on-chain are skipped, and limits that differ are updated. Writes the addresses and tx hashes to --out
  * after every step ("complete": false until the last one), so a failed run always leaves its resume point.
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isAddress, type Address, type Hex } from 'viem';
-import { defaultLimits, deployGuard, microPoolLimits, proofConfigFor, type DeployPlan } from '../src/deploy.ts';
+import { defaultLimits, deployGuard, microPoolLimits, proofConfigFor, type DeployPlan, type DeployResult } from '../src/deploy.ts';
+import { keepHashes, requireSameSponsor, sentIn, type DeployRecord } from '../src/deploy-record.ts';
 import { httpRequest, parseRateLimit } from '../src/rpc.ts';
 
 const { values: o } = parseArgs({
@@ -59,7 +60,17 @@ if (o['proof-config'] && !roles) fail('--proof-config needs --accounts A,B,C');
 if (o['proof-config'] && existsSync(o['proof-config'])) fail(`${o['proof-config']} already exists; remove it or choose another path`);
 if (o['proof-config'] && resolve(o['proof-config']) === resolve(o.out!)) fail('--out and --proof-config must be different files');
 if (roles && o.allow) fail('--allow cannot be combined with --accounts: --accounts A,B,C allowlists exactly A and B');
-if (!o.guard && existsSync(o.out!)) fail(`${o.out} already exists (an earlier deployment's record): resume it with --guard <addr>, or choose another --out`);
+// An earlier run's record: its hashes are kept, and a transaction it was still waiting for is checked first.
+let saved: (Partial<DeployResult> & Pick<DeployRecord, 'sent'>) | undefined;
+if (existsSync(o.out!)) {
+  try {
+    saved = JSON.parse(readFileSync(o.out!, 'utf8'));
+  } catch {
+    fail(`${o.out} is not readable JSON; check what was deployed before running this again`);
+  }
+  const sent = sentIn(saved);
+  if (!o.guard) fail(`${o.out} already exists (an earlier deployment's record): resume it with --guard <addr>, or, for a separate deployment, choose another --out${sent ? ` (it was waiting for transaction ${sent}, step "${saved?.sent?.step}"; if that was the guard's deployment, its receipt has the guard address)` : ''}`);
+}
 if (!existsSync(dirname(resolve(o.out!)))) fail(`the folder for --out ${o.out} does not exist`);
 
 const maxGas = whole(o['max-gas']!, '--max-gas');
@@ -85,13 +96,23 @@ const plan: DeployPlan = {
   noRole: roles ? [roles[2]] : undefined,
 };
 if (roles && plan.allow.some((a) => a.toLowerCase() === roles[2].toLowerCase())) fail('C must not be allowlisted: it is the zero-quota account');
-const save = (r: object) => writeFileSync(o.out!, JSON.stringify(r, null, 2) + '\n');
+try {
+  if (plan.guard) requireSameSponsor({ sponsor: saved?.guard }, plan.guard);
+} catch (e) {
+  fail((e as Error).message);
+}
+// Atomic, so a crash mid-write never loses the record; a resume keeps the hashes recorded before.
+const save = (r: Partial<DeployResult> & { complete: boolean }) => {
+  const tmp = `${o.out}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...r, steps: keepHashes(saved, r.steps ?? [], r.reverted) }, null, 2) + '\n');
+  renameSync(tmp, o.out!);
+};
 try {
   const r = await deployGuard(
     httpRequest(env.LK_RPC ?? 'https://atlantic.dplabs-internal.com', { timeoutMs: 30_000, limit: parseRateLimit(env.LK_RPC_LIMIT ?? '450/300') }),
     key!,
     plan,
-    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689'), onProgress: (p) => save({ ...p, complete: false }) },
+    { log: (s) => console.log(s), expectedChainId: BigInt(env.LK_CHAIN_ID ?? '688689'), onProgress: (p) => save({ ...p, complete: false }), sent: sentIn(saved) ? saved!.sent : undefined },
   );
   save({ ...r, complete: true });
   console.log(`guard ${r.guard} (owner ${r.owner}), app ${r.app}; details in ${o.out}`);
