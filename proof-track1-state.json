@@ -1,0 +1,770 @@
+{
+  "chainId": "688689",
+  "sponsor": "0x33d217d628f3439239a9302ab1f8d3b9bb36982d",
+  "results": [
+    {
+      "id": "b-control",
+      "who": "B",
+      "sender": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+      "expect": "success",
+      "preflightOk": true,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 4, balance 19979000000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 45000000000000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "pass",
+          "detail": "sponsor would pay"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "pass",
+          "detail": "required 58517 (body 29022 + payer_data/access list 0 + willPay 29495), limit 71000"
+        }
+      ],
+      "gasLimit": "71000",
+      "executed": true,
+      "raw": "0x53f8a4830a82310480847735940083011558948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a05c3a8af076d0b68c1285f58c344aeaa398f92cbb967334da4ccb3a5d22938146a04f18cc209a8029e29d827d19028a1fe4a081f5d8b4dc5cd815368e7261d72aa2",
+      "hash": "0x69df112e5e38eda94877d61d4645bf1aca4e80cf287c07beeb416e5a49518588",
+      "nonce": "4",
+      "block": "34833060",
+      "gasUsed": "39087",
+      "txIndex": "0",
+      "outcome": "success",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=4 weiLeft=2400000000000000 version=1",
+          "after": "callsLeft=3 weiLeft=2258000000000000 version=1"
+        }
+      },
+      "pass": true
+    },
+    {
+      "id": "a-valid",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "success",
+      "preflightOk": true,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 14, balance 17973843000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999960913000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "pass",
+          "detail": "sponsor would pay"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "pass",
+          "detail": "required 58517 (body 29022 + payer_data/access list 0 + willPay 29495), limit 71000"
+        }
+      ],
+      "gasLimit": "71000",
+      "executed": true,
+      "raw": "0x53f8a4830a82310e80847735940083011558948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000002c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a028f3b89c1bbad2c8291cba4e770088f19b2497ee36476ece7fc0933ec05021eea01035285b90aaaecee342f933efbb040d90f92d71699af70d8827631e12c5c222",
+      "hash": "0x0d87c93054f34e90b99af9e46ad59753e2ca9129708f68c975bfb8156ed4da65",
+      "nonce": "14",
+      "block": "34833082",
+      "gasUsed": "39087",
+      "txIndex": "0",
+      "outcome": "success",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=8 weiLeft=4800000000000000 version=1",
+          "after": "callsLeft=7 weiLeft=4658000000000000 version=1"
+        }
+      },
+      "pass": true
+    },
+    {
+      "id": "c-spoofs-a",
+      "who": "C",
+      "sender": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 3, balance 19921408000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "fail",
+          "detail": "could not measure willPay gas; body 29022 + envelope 368 is only a lower bound"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f8c4830a82310380847735940083030d40948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982da000000000000000000000000025f96f38c2c1d9f9f5d0a90734fec52813fcd8fc80a00ecf42c5fceb8071e86c9328401d9925349d5ba4d0ae31e8aa711e2b1cf12bada005b970c06e665e89805a0d7007504b94a0e65b9861e093ac008377755d20f097",
+      "hash": "0x6bec2f4fcd8e48486fbe9cc902b07c6b3d95c7631a3bf067382de25f91ff42af",
+      "nonce": "3",
+      "block": "34833089",
+      "gasUsed": "31522",
+      "txIndex": "0",
+      "outcome": "rejected",
+      "senderPaidWei": "31522000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=0 weiLeft=0 version=0",
+          "after": "callsLeft=0 weiLeft=0 version=0"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "c-unauthorised",
+      "who": "C",
+      "sender": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 4, balance 19889886000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "fail",
+          "detail": "could not measure willPay gas; body 29022 + envelope 0 is only a lower bound"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f8a4830a82310480847735940083030d40948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a00833a778777562dae767baae9106120e24becc9da47712094169b3c3e15f1304a0719b1f109f0f515ab9bef2c719b79085baa4902165feb3bcafa60b6803d89fda",
+      "hash": "0x5dd9c3cb24d23a4f7bcf6cfc107f8e44b33a626f212f94000fba4a8d33da4776",
+      "nonce": "4",
+      "block": "34833096",
+      "gasUsed": "31154",
+      "txIndex": "0",
+      "outcome": "rejected",
+      "senderPaidWei": "31154000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=0 weiLeft=0 version=0",
+          "after": "callsLeft=0 weiLeft=0 version=0"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "a-wrong-target",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 15, balance 17973843000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "fail",
+          "detail": "call would revert (eth_estimateGas: execution reverted: ); if included, the sponsor is still charged"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f8a4830a82310f80847735940083030d40946971878d08a820dcd2ac83a879752788ade4f6c580a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a05844fdff2de587696b8beece1ddbed6a20c52c3e14816be97fdbb33d85cf0ff8a01a8b054c484bac480b0f8627a4652b0e514559440bbce6397d7db3824593f975",
+      "hash": "0xf05b017a0fda3ecc491cea75f2c35f9e417eda543447b9ff1ab86c8296a5fb90",
+      "nonce": "15",
+      "block": "34833103",
+      "gasUsed": "27966",
+      "txIndex": "0",
+      "outcome": "rejected",
+      "senderPaidWei": "27966000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=7 weiLeft=4658000000000000 version=1",
+          "after": "callsLeft=7 weiLeft=4658000000000000 version=1"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "a-wrong-selector",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 16, balance 17945877000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "fail",
+          "detail": "could not measure willPay gas; body 28650 + envelope 0 is only a lower bound"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f884830a82311080847735940083030d40948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380845c36b186c09433d217d628f3439239a9302ab1f8d3b9bb36982d8080a0ee80f688e5c11fc7b74254ea8018a5a83937be0faadd5614eb46415f788c16c6a05920028112fea21eabe6b32fe881f063faaa02a20bd2e7d19a27da2aa61e0e3b",
+      "hash": "0xab3cce048a51ebcbce3f05a0629eabb1e9f597b81f3fe1afa936ad90433456aa",
+      "nonce": "16",
+      "block": "34833110",
+      "gasUsed": "27826",
+      "txIndex": "0",
+      "outcome": "rejected",
+      "senderPaidWei": "27826000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=7 weiLeft=4658000000000000 version=1",
+          "after": "callsLeft=7 weiLeft=4658000000000000 version=1"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "a-nonzero-value",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 17, balance 17918051000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "fail",
+          "detail": "call would revert (eth_estimateGas: execution reverted: ); if included, the sponsor is still charged"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f8a4830a82311180847735940083030d40948c8bd92385a2945b1c9dc3e6e33b4b24e09c098301a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a06db9a355e8bce31db29c2dcb9aa1f558ef5bb43a1c645501833454d84a17a27ca03d57a010e04e4d4e227c991cbae6103d1d0afc3f8348fe24e31933c38ca94285",
+      "hash": "0x939a8be5eab187e9dcdcdefe4c8af623591b26325695dd0d280e7c65794611cd",
+      "nonce": "17",
+      "block": "34833117",
+      "gasUsed": "24741",
+      "txIndex": "0",
+      "outcome": "rejected",
+      "senderPaidWei": "24741000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=7 weiLeft=4658000000000000 version=1",
+          "after": "callsLeft=7 weiLeft=4658000000000000 version=1"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "a-gas-over-cap",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "rejected",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 18, balance 17893310000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "fail",
+          "detail": "sponsor returned 0x0000000000000000000000000000000000000000000000000000000000000000 (must be exactly true)"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "fail",
+          "detail": "could not measure willPay gas; body 29022 + envelope 0 is only a lower bound"
+        }
+      ],
+      "gasLimit": "300001",
+      "executed": true,
+      "willPayError": "undecoded revert",
+      "raw": "0x53f8a4830a823112808477359400830493e1948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000001c09433d217d628f3439239a9302ab1f8d3b9bb36982d8080a0eee80a04cb75e9020cf3dffcbd63e7985016562c8c6bb869d9b7ccf2f5a44b86a00ff12587f6e08c7b6097a562466fe62106fbd094b1ac175c73160e00e08d2d29",
+      "hash": "0xbf13b73067256ebcc6524e48ead4ee368c29961dd69697c0f87b221768c23fa2",
+      "nonce": "18",
+      "block": "34833125",
+      "gasUsed": "28168",
+      "txIndex": "1",
+      "outcome": "rejected",
+      "senderPaidWei": "28168000000000",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=7 weiLeft=4658000000000000 version=1",
+          "after": "callsLeft=7 weiLeft=4658000000000000 version=1"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota unchanged by the declined request"
+    },
+    {
+      "id": "a-app-revert",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "reverted",
+      "preflightOk": false,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 19, balance 17865142000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999921826000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "pass",
+          "detail": "sponsor would pay"
+        },
+        {
+          "id": "body",
+          "status": "fail",
+          "detail": "call would revert (revert data 0xaf458c07); if included, the sponsor is still charged"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "raw": "0x53f8a4830a82311380847735940083030d40948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000000c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a0771b9520cc6edf0fc11f8be1bcd623a69266ff3f1e9bab7be41d5988f64ae95aa04c074d72b044f58d185eac53cd9d2217c12fbcf331330e2e855bb5c616d580d9",
+      "hash": "0x0a51786bbd02d8245212e0bea24ff723a12fb41ab3d4c2056c41e34e4172c992",
+      "nonce": "19",
+      "block": "34833136",
+      "gasUsed": "39054",
+      "txIndex": "0",
+      "outcome": "reverted",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=7 weiLeft=4658000000000000 version=1",
+          "after": "callsLeft=6 weiLeft=4258000000000000 version=1"
+        }
+      },
+      "pass": true,
+      "quotaCheck": "quota charged despite the app revert"
+    },
+    {
+      "id": "a-direct-willpay",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "mined",
+      "selfPaid": true,
+      "preflightOk": true,
+      "preflight": [
+        {
+          "id": "direct",
+          "status": "info",
+          "detail": "ordinary self-paid call to willPay: no sponsor preflight applies"
+        }
+      ],
+      "gasLimit": "200000",
+      "executed": true,
+      "raw": "0x02f902b0830a82311480847735940083030d409433d217d628f3439239a9302ab1f8d3b9bb36982d80b902441e0cf379000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000a823100000000000000000000000025f96f38c2c1d9f9f5d0a90734fec52813fcd8fc00000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000030d400000000000000000000000000000000000000000000000000000000077359400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000008c8bd92385a2945b1c9dc3e6e33b4b24e09c0983000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000000024a444f5e90000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c001a06bb5a2a2bd2e9afc5371a5cae62f946dd901a6c320a619e81b0596cea80b8efba05b00707af855421a2db4e53b25a5a052a2f033e3395d539a6501dfa9a8d2898c",
+      "hash": "0x528aae2af4c4c38b0951a256e8f2382bce3939d6fe8202562d9a7c0c5ce41bb0",
+      "nonce": "20",
+      "block": "34833142",
+      "gasUsed": "41686",
+      "txIndex": "0",
+      "outcome": "success",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=6 weiLeft=4258000000000000 version=1",
+          "after": "callsLeft=5 weiLeft=3858000000000000 version=1"
+        }
+      },
+      "pass": true
+    },
+    {
+      "id": "interleaved-a",
+      "who": "A",
+      "sender": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "expect": "success",
+      "preflightOk": true,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 21, balance 17823456000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999882772000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "pass",
+          "detail": "sponsor would pay"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "pass",
+          "detail": "required 58517 (body 29022 + payer_data/access list 0 + willPay 29495), limit 71000"
+        }
+      ],
+      "gasLimit": "71000",
+      "executed": true,
+      "raw": "0x53f8a4830a82311580847735940083011558948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000003c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a0a17aa71040254689b969d09ce024ccd6f354ea9e960adc381d7b9bd97637ee38a072d7c130f1eca881a91ba42e5e984f739a7d31087f36253caf01076876e73345",
+      "hash": "0xb6d42163c464ae50bf5adcf54e189b4c945b917a82eb6d924cda6c0bc9f70857",
+      "nonce": "21",
+      "block": "34833155",
+      "gasUsed": "39087",
+      "txIndex": "0",
+      "outcome": "success",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=5 weiLeft=3858000000000000 version=1",
+          "after": "callsLeft=4 weiLeft=3716000000000000 version=1"
+        }
+      },
+      "pass": true
+    },
+    {
+      "id": "interleaved-b",
+      "who": "B",
+      "sender": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+      "expect": "success",
+      "preflightOk": true,
+      "preflight": [
+        {
+          "id": "fees",
+          "status": "pass",
+          "detail": "base fee 1000000000, effective price <= 2000000000"
+        },
+        {
+          "id": "activation",
+          "status": "pass",
+          "detail": "nonce 5, balance 19979000000000000"
+        },
+        {
+          "id": "vault",
+          "status": "pass",
+          "detail": "locked 44999882772000000000 wei, no pending withdrawal (water level W = M*G*P is not verified: M and G are not exposed on-chain)"
+        },
+        {
+          "id": "vault-gasprice",
+          "status": "pass",
+          "detail": "max_fee_per_gas 2000000000 <= vault max_gasprice 2000000000"
+        },
+        {
+          "id": "willPay",
+          "status": "pass",
+          "detail": "sponsor would pay"
+        },
+        {
+          "id": "body",
+          "status": "pass",
+          "detail": "call simulates without revert"
+        },
+        {
+          "id": "gas",
+          "status": "pass",
+          "detail": "required 58517 (body 29022 + payer_data/access list 0 + willPay 29495), limit 71000"
+        }
+      ],
+      "gasLimit": "71000",
+      "executed": true,
+      "raw": "0x53f8a4830a82310580847735940083011558948c8bd92385a2945b1c9dc3e6e33b4b24e09c098380a4a444f5e90000000000000000000000000000000000000000000000000000000000000004c09433d217d628f3439239a9302ab1f8d3b9bb36982d8001a0212a08e7fca038e0b3b10093996c5eea17cfc0502bb066b48b6811b2505c47a7a053f8422a096c20b8608c2063c4ac3c1e76887a59726e93f0db84e8e3a22fbda7",
+      "hash": "0x5fd8285bc5f8bc733ffcaf29fa4b1e1a489b4719d29c6a04ef0da822767b867b",
+      "nonce": "5",
+      "block": "34833156",
+      "gasUsed": "39087",
+      "txIndex": "0",
+      "outcome": "success",
+      "quota": {
+        "quotas": {
+          "before": "callsLeft=3 weiLeft=2258000000000000 version=1",
+          "after": "callsLeft=2 weiLeft=2116000000000000 version=1"
+        }
+      },
+      "pass": true
+    }
+  ],
+  "binding": {
+    "accounts": {
+      "A": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+      "B": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+      "C": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B"
+    },
+    "app": "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983",
+    "call": "function run(uint256 input)"
+  },
+  "initial": {
+    "block": "34833049",
+    "accounts": {
+      "A": {
+        "address": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+        "balance": "17973843000000000",
+        "nonce": "14",
+        "reads": {
+          "quotas": "callsLeft=8 weiLeft=4800000000000000 version=1"
+        }
+      },
+      "B": {
+        "address": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+        "balance": "19979000000000000",
+        "nonce": "4",
+        "reads": {
+          "quotas": "callsLeft=4 weiLeft=2400000000000000 version=1"
+        }
+      },
+      "C": {
+        "address": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B",
+        "balance": "19921408000000000",
+        "nonce": "3",
+        "reads": {
+          "quotas": "callsLeft=0 weiLeft=0 version=0"
+        }
+      }
+    },
+    "sponsorLocked": "45000000000000000000"
+  },
+  "final": {
+    "block": "34833157",
+    "accounts": {
+      "A": {
+        "address": "0x25f96F38C2c1D9f9F5D0A90734feC52813fcD8fc",
+        "balance": "17823456000000000",
+        "nonce": "22",
+        "reads": {
+          "quotas": "callsLeft=4 weiLeft=3716000000000000 version=1"
+        }
+      },
+      "B": {
+        "address": "0x3f7b73A61079b71fd3c941D718fFc85C40e9C41D",
+        "balance": "19979000000000000",
+        "nonce": "6",
+        "reads": {
+          "quotas": "callsLeft=2 weiLeft=2116000000000000 version=1"
+        }
+      },
+      "C": {
+        "address": "0x47F4dFBf3Ef7752db47C66B97c9554aA2449DB7B",
+        "balance": "19858732000000000",
+        "nonce": "5",
+        "reads": {
+          "quotas": "callsLeft=0 weiLeft=0 version=0"
+        }
+      }
+    },
+    "sponsorLocked": "44999804598000000000"
+  }
+}

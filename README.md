@@ -4,7 +4,7 @@ Guardrails for gasless transactions on Pharos. Lightkeeper checks a sponsored (t
 
 [![ci](https://github.com/gopaltalaviya/lightkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/gopaltalaviya/lightkeeper/actions/workflows/ci.yml)
 
-It has four parts:
+It has five parts:
 
 | Part | What it does |
 |---|---|
@@ -12,7 +12,7 @@ It has four parts:
 | **SDK** (`src/`) | Encodes and signs `0x53` transactions. Runs preflight checks, including the gas that `willPay` takes out of the transaction's gasLimit. Attributes fees by settlement. Monitors a sponsor's pool. Builds vouchers. Keeps the state of one-time keys. |
 | **QuotaSponsor** (`contracts/`) | The Atlantic sponsor: per-sender quotas, a target and selector allowlist, gas and fee caps. It declines with `false`, never reads the block clock and writes only the sender's own slot, so its transactions stay parallel. |
 | **GuardedSponsor** (`contracts/`) | A richer `willPay` policy contract. It enforces a target and selector allowlist, per-call gas and value caps, fee caps, per-sender and pool budgets, a cooldown, a block list and a pause switch. It accepts vouchers signed with ECDSA or WOTS+, the quantum-safe option. |
-| **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `monitor`, `report`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
+| **`lk` CLI** | `doctor`, `preflight`, `send`, `attribute`, `why`, `monitor`, `report`, `verify-code`, `voucher`, `keygen`, `explain`, plus `npm run prove` for boundary verification. |
 
 ## Verify it in five minutes
 
@@ -116,13 +116,39 @@ lk why 0xb2c88272d99121747ff02dec70063d65daded0cc9aa6ec4af3d7737d3d590719
 
 `lk why <hash...>` explains a mined sponsored transaction. Who paid comes from the chain: the sender's balance at blocks N-1 and N, compared with the receipt fee. A transaction is called a decline only when the sender lost exactly the fee, and an app revert only when the sender lost nothing; anything else is reported as not established (exit 1).
 
-The rule comes from the sponsor itself. A sponsor that exposes the read-only `checkPayment(PaymentContext)` view, as the challenge's ChallengeSponsor does, is asked the same question again with the transaction's exact fields on the state before its block. That is a replay, not a receipt field: an earlier transaction in the same block can change the state, and `lk why` says so when the replay disagrees with what happened. A sponsor without the view is not explained; nothing is guessed.
+The rule comes from the sponsor itself. A sponsor that exposes a read-only preview, `checkPayment(PaymentContext)` as the challenge's ChallengeSponsor does or `explain(PaymentContext)` as QuotaSponsor does, is asked the same question again with the transaction's exact fields on the state before its block. That is a replay, not a receipt field: an earlier transaction in the same block can change the state, and `lk why` says so when the replay disagrees with what happened. A sponsor without the view is not explained; nothing is guessed.
+
+For a QuotaSponsor decline from the Track 1 proof:
+
+```
+0xf05b017a0fda3ecc491cea75f2c35f9e417eda543447b9ff1ab86c8296a5fb90
+  block 34833103, reverted, sponsored (0x53)
+  sender 0x25f9…d8fc, sponsor 0x33d2…982d
+  declined by the sponsor: the transaction was still included, and the sender paid 27966000000000 wei; no quota was used
+  sponsor's rule (explain replayed on block 34833102): TargetNotAllowed: the sponsor does not pay for this target and function
+```
 
 Preflight uses the same view before sending. A decline names its rule (`sponsor declines: InsufficientBudget: …`), and an approval adds a `quota` line: how much of the sender's budget the call reserves (`gasLimit × maxFeePerGas`, not the fee actually paid) and how many such calls still fit.
 
 ### Pool monitor
 
-`lk monitor <sponsor...>` reports the locked balance, any pending withdrawal, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
+`lk monitor <sponsor...>` reports the locked balance, any pending withdrawal and the block from which it can be claimed, the burn rate (from `Sponsored` events) and the runway in transactions and hours. Exit codes are 0 (ok), 1 (warn) and 2 (critical); `--json` gives machine-readable output.
+
+### Check deployed code against the source
+
+```sh
+lk verify-code 0x33d217d628f3439239a9302ab1f8d3b9bb36982d --artifact QuotaSponsor
+```
+
+```
+match              yes
+size               7245 bytes
+code hash          0x995e6c35217ca3c564b339701fb312a18fa895f3a1d5edebd6738a2920dd35d8
+masked hash        0xeee3812e759c9ba58e898f908bdb3ce978f9cd1af0ab49d43296b45c0cdfc938 (192 immutable bytes zeroed)
+immutable 80       0x0000000000000000000000006971878d08a820dcd2ac83a879752788ade4f6c5
+```
+
+`lk verify-code` reads the runtime code with `eth_getCode` and compares it with the Foundry build in `contracts/out` (run `forge build` first). The byte ranges the compiler reserves for immutables, such as QuotaSponsor's `registry`, are zeroed on both sides, so the comparison covers everything else, including the metadata hash of the sources. A match says nothing about the immutables themselves, so their on-chain values are printed: QuotaSponsor's one immutable is the SponsorRegistry address. It exits 1 on a mismatch and names the first differing byte. Pharos documents no source-verification API for the Atlantic explorer, so this is how to check a sponsor against this repository.
 
 ### Spend report
 
@@ -229,7 +255,7 @@ What it pays for: one call with no value to an allowed (target, selector), at a 
 - **Ownership** moves in two steps (`proposeOwner`, `acceptOwner`).
 - **No shared pool:** a sponsor-wide limit would be a shared slot, which serialises every transaction the sponsor pays for. GuardedSponsor below has one, for the micro-pool race.
 
-**On Atlantic:** [`0x33d217d628f3439239a9302ab1f8d3b9bb36982d`](https://atlantic.pharosscan.xyz/address/0x33d217d628f3439239a9302ab1f8d3b9bb36982d), deployed from this source (runtime code hash `0x995e6c35217ca3c564b339701fb312a18fa895f3a1d5edebd6738a2920dd35d8`, equal to the build here once the `registry` immutable is masked). It allows the reference app's `run(uint256)` up to 300,000 gas at a 2 gwei fee cap, with quotas of 8 calls for A and 4 for B; C has none. The vault price is 2 gwei. The steps and their transactions are in [`quota.deployment.json`](quota.deployment.json), and the proof config for it is [`proof.track1.config.json`](proof.track1.config.json). Until its vault is funded above the water level, preflight reports the vault check as failing, and the proof does not send.
+**On Atlantic:** [`0x33d217d628f3439239a9302ab1f8d3b9bb36982d`](https://atlantic.pharosscan.xyz/address/0x33d217d628f3439239a9302ab1f8d3b9bb36982d), deployed from this source (runtime code hash `0x995e6c35217ca3c564b339701fb312a18fa895f3a1d5edebd6738a2920dd35d8`, equal to the build here once the `registry` immutable is masked). It allows the reference app's `run(uint256)` up to 300,000 gas at a 2 gwei fee cap, with quotas of 8 calls for A and 4 for B; C has none. The vault price is 2 gwei. The steps and their transactions are in [`quota.deployment.json`](quota.deployment.json), and the proof config for it is [`proof.track1.config.json`](proof.track1.config.json). Pharos audited the source against the deployed bytecode and locked 45 PROS in its vault at the 2 gwei tier ([`0xf4e23176…`](https://atlantic.pharosscan.xyz/tx/0xf4e2317664783d69565c44bcca76a224a322a47cb78a0c4985c13e57863b879d), block 34831533). The recorded proof run is in [Track 1 result on Atlantic](#track-1-result-on-atlantic-quotasponsor).
 
 Deploy and configure it in one resumable command (the deployer key becomes the owner; each sender's wei quota is its calls at the caps):
 
@@ -418,6 +444,37 @@ The last two both have status 0, so the receipt alone cannot tell them apart. Th
 
 The agent tools were exercised on Atlantic as well. With sending limited to one transaction, one payer and one target, `lk_preflight` and then `lk_send_gasless` sent [`0x73c89338…`](https://atlantic.pharosscan.xyz/tx/0x73c8933805cb42bbf2dcd2d7b798faf6e5861a29e0d473ac1954ed3d66dee4d0) (success, block 34304605, 34,266 gas, paid by the sponsor). `lk_who_paid` then reported it as sponsor-paid with a matching vault debit, and reported a declined request from the proof as paid by its sender with nothing owed by the vault.
 
+### Track 1 result on Atlantic (QuotaSponsor)
+
+[`SUBMISSION_PROOF_TRACK1.md`](SUBMISSION_PROOF_TRACK1.md) is the recorded run of the same twelve cases against QuotaSponsor, after Pharos funded its vault (blocks 34833049 to 34833157, state in [`proof-track1-state.json`](proof-track1-state.json)). All twelve came out as expected:
+
+| Case | Account | Request | Outcome | Tx |
+|---|---|---|---|---|
+| `b-control` | B | B sends a valid sponsored call | success, paid by the sponsor | [`0x69df112e…`](https://atlantic.pharosscan.xyz/tx/0x69df112e5e38eda94877d61d4645bf1aca4e80cf287c07beeb416e5a49518588) |
+| `a-valid` | A | A sends a valid sponsored call | success, paid by the sponsor | [`0x0d87c930…`](https://atlantic.pharosscan.xyz/tx/0x0d87c93054f34e90b99af9e46ad59753e2ca9129708f68c975bfb8156ed4da65) |
+| `c-spoofs-a` | C | C names A in payerData | declined (`NoCallsLeft`), C paid its own gas | [`0x6bec2f4f…`](https://atlantic.pharosscan.xyz/tx/0x6bec2f4fcd8e48486fbe9cc902b07c6b3d95c7631a3bf067382de25f91ff42af) |
+| `c-unauthorised` | C | C (no quota) sends a plain call | declined (`NoCallsLeft`), C paid its own gas | [`0x5dd9c3cb…`](https://atlantic.pharosscan.xyz/tx/0x5dd9c3cb24d23a4f7bcf6cfc107f8e44b33a626f212f94000fba4a8d33da4776) |
+| `a-wrong-target` | A | A calls a different contract | declined (`TargetNotAllowed`), A paid its own gas | [`0xf05b017a…`](https://atlantic.pharosscan.xyz/tx/0xf05b017a0fda3ecc491cea75f2c35f9e417eda543447b9ff1ab86c8296a5fb90) |
+| `a-wrong-selector` | A | A calls a different function | declined (`TargetNotAllowed`), A paid its own gas | [`0xab3cce04…`](https://atlantic.pharosscan.xyz/tx/0xab3cce048a51ebcbce3f05a0629eabb1e9f597b81f3fe1afa936ad90433456aa) |
+| `a-nonzero-value` | A | A attaches 1 wei | declined (`ValueNotZero`), A paid its own gas | [`0x939a8be5…`](https://atlantic.pharosscan.xyz/tx/0x939a8be5eab187e9dcdcdefe4c8af623591b26325695dd0d280e7c65794611cd) |
+| `a-gas-over-cap` | A | A asks for gas above the cap | declined (`GasCapExceeded`), A paid its own gas | [`0xbf13b730…`](https://atlantic.pharosscan.xyz/tx/0xbf13b73067256ebcc6524e48ead4ee368c29961dd69697c0f87b221768c23fa2) |
+| `a-app-revert` | A | A calls the app with 0 (the app reverts) | reverted, paid by the sponsor, quota used | [`0x0a51786b…`](https://atlantic.pharosscan.xyz/tx/0x0a51786bbd02d8245212e0bea24ff723a12fb41ab3d4c2056c41e34e4172c992) |
+| `a-direct-willpay` | A | A calls `willPay` directly, self-paid | success, A paid; one of A's own calls used | [`0x528aae2a…`](https://atlantic.pharosscan.xyz/tx/0x528aae2af4c4c38b0951a256e8f2382bce3939d6fe8202562d9a7c0c5ce41bb0) |
+| `interleaved-a` | A | A and B back to back: A | success, paid by the sponsor | [`0xb6d42163…`](https://atlantic.pharosscan.xyz/tx/0xb6d42163c464ae50bf5adcf54e189b4c945b917a82eb6d924cda6c0bc9f70857) |
+| `interleaved-b` | B | A and B back to back: B | success, paid by the sponsor | [`0x5fd8285b…`](https://atlantic.pharosscan.xyz/tx/0x5fd8285bc5f8bc733ffcaf29fa4b1e1a489b4719d29c6a04ef0da822767b867b) |
+
+- **Why each decline:** the rule in brackets is QuotaSponsor's own `explain(ctx)`, replayed by the report with each transaction's exact fields on the block before it.
+- **Who paid** (`lk report` on the twelve hashes): the sponsor paid 195,402 gwei for its five approved calls, and the vault debit matches what was owed in each of their blocks. The six declined requests cost their senders 171,377 gwei in total and the vault nothing.
+- **Quota:** every decline left the sender's quota unchanged, and the reverted app call still used one. A ended with 4 of 8 calls and B with 2 of 4. One of A's calls went to `a-direct-willpay`: calling `willPay` directly as the sender spends the caller's own quota, which is the per-sender rule working as intended. Nobody can spend another sender's quota this way.
+- **Vault after the run:** 44.999804598 PROS locked, no withdrawal pending.
+
+The report can be rebuilt from the saved state at any time, without keys and without sending anything; the run refuses a state recorded for another sponsor or chain:
+
+```sh
+npm run prove -- --config proof.track1.config.json --state proof-track1-state.json \
+  --out SUBMISSION_PROOF_TRACK1.md --render-only
+```
+
 ### Running the proof against your own sponsor
 
 The proof can also run against a self-deployed GuardedSponsor that has equivalent test roles. One command deploys the example app (`store(uint256)`, which reverts on 0) and the sponsor. It gives A and B the role, gives C none, and writes the proof config:
@@ -445,6 +502,17 @@ npm run prove -- --config proof-race.config.json --state proof-race-state.json -
 - **It needs an unused pool.** `setLimits` keeps budgets and pool use, so resuming an existing guard with `--micro-pool` is refused once the pool or A or B has been used in the period. Deploy a new guard for the race.
 - **The gas cap must fit `willPay` and the call.** Each racer must pass preflight on its own; at too low a cap both fail the `gas` check and nothing is sent.
 - If an official micro-pool sponsor is published, put its address in `sponsor` with `"microPool": true` and run the same commands.
+
+### Same-block contention on a per-sender quota (QuotaSponsor)
+
+QuotaSponsor has no shared pool by design, so its race is per sender: A, with exactly one call left, sends two valid sponsored requests back to back. Set `"quotaRace": true` in the proof config (it cannot be combined with `microPool`). The proof then runs only the two cases `race-a1` and `race-a2`.
+
+- **Before sending,** it reads A's `callsLeft` through a `sponsorReads` getter whose first output is `callsLeft` (QuotaSponsor's `quotas(address)`), and refuses unless it is exactly 1. Grant that with `setQuota`, whose compare-and-set needs the current quota and version.
+- **It passes only** when exactly one request is approved and the other is mined as a decline (`NoCallsLeft`). When both land in one block, they are judged together: A's balance must drop by exactly the declined request's fee, and `callsLeft` must drop by exactly one.
+- **It never sends half a race.** A's second request is not broadcast unless the node took the first. If one member of the pair is already recorded, the other is never sent later: start a new state.
+- **Tests:** an anvil test sends both `willPay` calls in one block (anvil cannot execute `0x53` itself). Unit tests cover the joint judging, the refusals and resume.
+
+This exercises the per-sender rule under contention. It is not the challenge's micro-pool race, which needs a shared pool.
 
 ### RPC rate limits
 
